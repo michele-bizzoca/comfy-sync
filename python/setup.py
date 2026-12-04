@@ -36,6 +36,11 @@ def run(*args, **kwargs):
     return subprocess.run([str(a) for a in args], check=True, **kwargs)
 
 
+def status(message: str) -> None:
+    """Announce setup work before potentially slow operations."""
+    print(f"[setup] {message}", flush=True)
+
+
 def capture(*args) -> str:
     """Return stripped standard output from a successful command."""
     return run(*args, stdout=subprocess.PIPE, text=True).stdout.strip()
@@ -95,21 +100,29 @@ def prepare_python(python_version: str) -> None:
     interpreter = f"python{python_version}"
     # A Python installation without ensurepip cannot bootstrap this environment.
     if not shutil.which(interpreter) or subprocess.run([interpreter, "-c", "import ensurepip"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+        status(f"Installing Python {python_version} and venv support...")
         run("sudo", "apt", "update")
         run("sudo", "apt", "install", "-y", interpreter, interpreter + "-venv")
+    status(f"Preparing Python {python_version} virtual environment...")
     run(interpreter, "-m", "venv", COMFY / ".venv")
     run(PY, "-c", 'import sys; assert ".".join(map(str, sys.version_info[:2])) == sys.argv[1]', python_version)
+    status("Checking for pip updates...")
     run(PY, "-m", "pip", "install", "--upgrade", "pip")
 
 
 def prepare_torch(tv: str, cuda: str, required: str) -> None:
     """Reuse compatible Torch packages or install the pinned CUDA build."""
+    status(f"Checking installed PyTorch {tv}, TorchVision and TorchAudio (imports and compatibility)...")
     # Check imports, exact Torch/CUDA versions and companion package requirements.
     if subprocess.run([str(PY), "-c", "import sys\ntry:\n    import torch\n    import torchvision\n    import torchaudio\n    from importlib.metadata import requires\n    from pip._vendor.packaging.requirements import Requirement\n    from pip._vendor.packaging.version import Version\n    assert torch.__version__ == sys.argv[1]\n    assert torch.version.cuda == sys.argv[2]\n    for package in (\"torchvision\", \"torchaudio\"):\n        for entry in requires(package) or ():\n            req = Requirement(entry)\n            if req.name.lower() == \"torch\" and (req.marker is None or req.marker.evaluate()):\n                assert req.specifier.contains(Version(torch.__version__), prereleases=True)\nexcept Exception:\n    sys.exit(1)", tv, required]).returncode:
         packages = ["torch==" + tv, "torchvision", "torchaudio", "--index-url", "https://download.pytorch.org/whl/" + cuda]
+        status("PyTorch compatibility check failed; resolving binary wheels (dry run)...")
         # Resolve binary wheels before attempting the actual installation.
         run(PY, "-m", "pip", "install", "--dry-run", "--ignore-installed", "--only-binary=:all:", *packages)
+        status("Installing PyTorch and companion packages...")
         run(PY, "-m", "pip", "install", *packages)
+    else:
+        status("Installed PyTorch packages are compatible.")
     # Propagate the Torch pin to subsequent pip installations in child processes.
     constraints = COMFY / ".venv/comfy-constraints.txt"
     constraints.write_text("torch==" + tv + "\n")
@@ -118,9 +131,12 @@ def prepare_torch(tv: str, cuda: str, required: str) -> None:
 
 def install_dependencies() -> None:
     """Install project, ComfyUI, manager and supplementary runtime dependencies."""
+    status("Installing ComfySync and ComfyUI dependencies...")
     run(PY, "-m", "pip", "install", "httpx", "-r", SELF.parent / "requirements.txt", "-r", COMFY / "requirements.txt")
     if (COMFY / "manager_requirements.txt").is_file():
+        status("Installing ComfyUI Manager dependencies...")
         run(PY, "-m", "pip", "install", "-r", COMFY / "manager_requirements.txt")
+    status("Installing supplementary runtime dependencies...")
     run(PY, "-m", "pip", "install", *"opencv-python-headless ultralytics matrix-nio imageio-ffmpeg onnxruntime-gpu PyOpenGL-accelerate scikit-image".split())
 
 
@@ -134,7 +150,9 @@ def configure_extensions() -> None:
 def verify_environment(tv: str, required: str) -> None:
     """Check package consistency, exact Torch versions and actual CUDA execution."""
     # Validate dependencies before testing a real GPU tensor operation.
+    status("Checking installed Python dependencies...")
     run(PY, "-m", "pip", "check")
+    status("Testing PyTorch CUDA execution...")
     run(PY, "-c", "import sys\nimport torch\nif torch.__version__ != sys.argv[1] or torch.version.cuda != sys.argv[2]:\n    raise SystemExit(\"Installed Torch/CUDA version mismatch\")\nif not torch.cuda.is_available():\n    raise SystemExit(\"Torch cannot access CUDA\")\ntorch.zeros(1, device=\"cuda\").add_(1)\ntorch.cuda.synchronize()", tv, required)
 
 
@@ -142,21 +160,30 @@ def main() -> None:
     """Run the setup phases in dependency order, stopping on failure."""
     # Parse help before accessing the installation or database.
     argparse.ArgumentParser(description=__doc__).parse_args()
+    status("Reading database and version pins...")
     db = database()
     comfy_version, python_version, torch_version = capture(sys.executable, SELF / "sync-versions.py", "check", "--database", db / "version-db.env").splitlines()
     cuda, required = cuda_versions(torch_version)
+    status(f"Checking out ComfyUI {comfy_version}...")
     checkout_comfy(comfy_version)
+    status("Preparing persistent directories...")
     prepare_directories()
+    status("Preparing Python environment...")
     prepare_python(python_version)
     prepare_torch(torch_version, cuda, required)
     install_dependencies()
+    status("Synchronizing extensions...")
     configure_extensions()
     # Complete asset synchronization before hardware validation.
+    status("Synchronizing models...")
     sync("models", "update")
+    status("Applying configuration...")
     sync("config", "update", "--database", db / "config-db.json")
     # A missing driver must not prevent installation or asset synchronization.
+    status(f"Checking NVIDIA driver compatibility with CUDA {required}...")
     check_driver(required)
     verify_environment(torch_version, required)
+    status("Setup completed successfully.")
 
 if __name__ == "__main__":
     try:
