@@ -46,17 +46,24 @@ def sync(name, *args, **kwargs):
     run(PY, SELF / ("sync-" + name + ".py"), *args, **kwargs)
 
 
-def check_driver(torch_version: str) -> tuple[str, str]:
-    """Check driver CUDA compatibility and return the wheel suffix and CUDA version."""
+def cuda_versions(torch_version: str) -> tuple[str, str]:
+    """Derive the wheel suffix and CUDA version from the database pin."""
     cuda = torch_version.split("+")[1]
     # Convert a wheel suffix such as cu130 into the driver version format 13.0.
     digits = cuda[2:]
     required = digits[:-1] + "." + digits[-1]
-    info = run("nvidia-smi", stdout=subprocess.PIPE, text=True, env=dict(os.environ, LC_ALL="C")).stdout
+    return cuda, required
+
+
+def check_driver(required: str) -> None:
+    """Check driver availability and CUDA compatibility after installation."""
+    try:
+        info = run("nvidia-smi", stdout=subprocess.PIPE, text=True, env=dict(os.environ, LC_ALL="C")).stdout
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise RuntimeError("Installation completed, but NVIDIA driver/GPU is unavailable (nvidia-smi failed); CUDA validation failed.") from exc
     match = re.search(r"CUDA Version: ([0-9]+\.[0-9]+)", info)
     if not match or tuple(map(int, match[1].split("."))) < tuple(map(int, required.split("."))):
-        raise RuntimeError("Driver CUDA does not meet required CUDA " + required)
-    return cuda, required
+        raise RuntimeError("Installation completed, but driver CUDA does not meet required CUDA " + required)
 
 
 def checkout_comfy(version: str) -> None:
@@ -137,17 +144,19 @@ def main() -> None:
     argparse.ArgumentParser(description=__doc__).parse_args()
     db = database()
     comfy_version, python_version, torch_version = capture(sys.executable, SELF / "sync-versions.py", "check", "--database", db / "version-db.env").splitlines()
-    cuda, required = check_driver(torch_version)
+    cuda, required = cuda_versions(torch_version)
     checkout_comfy(comfy_version)
     prepare_directories()
     prepare_python(python_version)
     prepare_torch(torch_version, cuda, required)
     install_dependencies()
     configure_extensions()
-    verify_environment(torch_version, required)
-    # Download models only after the runtime and extensions pass validation.
+    # Complete asset synchronization before hardware validation.
     sync("models", "update")
     sync("config", "update", "--database", db / "config-db.json")
+    # A missing driver must not prevent installation or asset synchronization.
+    check_driver(required)
+    verify_environment(torch_version, required)
 
 if __name__ == "__main__":
     try:
