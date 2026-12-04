@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from lifecycle_report import PhaseReport
 
 # Resolve workspace paths independently of the current working directory.
 SELF = Path(__file__).resolve().parent
@@ -148,42 +149,36 @@ def configure_extensions() -> None:
 
 
 def verify_environment(tv: str, required: str) -> None:
-    """Check package consistency, exact Torch versions and actual CUDA execution."""
-    # Validate dependencies before testing a real GPU tensor operation.
-    status("Checking installed Python dependencies...")
-    run(PY, "-m", "pip", "check")
+    """Check exact Torch versions and actual CUDA execution."""
     status("Testing PyTorch CUDA execution...")
     run(PY, "-c", "import sys\nimport torch\nif torch.__version__ != sys.argv[1] or torch.version.cuda != sys.argv[2]:\n    raise SystemExit(\"Installed Torch/CUDA version mismatch\")\nif not torch.cuda.is_available():\n    raise SystemExit(\"Torch cannot access CUDA\")\ntorch.zeros(1, device=\"cuda\").add_(1)\ntorch.cuda.synchronize()", tv, required)
 
 
-def main() -> None:
-    """Run the setup phases in dependency order, stopping on failure."""
-    # Parse help before accessing the installation or database.
+def main() -> int:
+    """Attempt independent setup phases and report failures and prerequisites."""
     argparse.ArgumentParser(description=__doc__).parse_args()
-    status("Reading database and version pins...")
-    db = database()
-    comfy_version, python_version, torch_version = capture(sys.executable, SELF / "sync-versions.py", "check", "--database", db / "version-db.env").splitlines()
-    cuda, required = cuda_versions(torch_version)
-    status(f"Checking out ComfyUI {comfy_version}...")
-    checkout_comfy(comfy_version)
-    status("Preparing persistent directories...")
-    prepare_directories()
-    status("Preparing Python environment...")
-    prepare_python(python_version)
-    prepare_torch(torch_version, cuda, required)
-    install_dependencies()
-    status("Synchronizing extensions...")
-    configure_extensions()
-    # Complete asset synchronization before hardware validation.
-    status("Synchronizing models...")
-    sync("models", "update")
-    status("Applying configuration...")
-    sync("config", "update", "--database", db / "config-db.json")
-    # A missing driver must not prevent installation or asset synchronization.
-    status(f"Checking NVIDIA driver compatibility with CUDA {required}...")
-    check_driver(required)
-    verify_environment(torch_version, required)
-    status("Setup completed successfully.")
+    report = PhaseReport("setup")
+    db = report.attempt("Locate database", database)
+
+    def read_versions():
+        cv, pv, tv = capture(sys.executable, SELF / "sync-versions.py", "check", "--database", db / "version-db.env").splitlines()
+        cuda, required = cuda_versions(tv)
+        return cv, pv, tv, cuda, required
+
+    versions = report.attempt("Read version pins", read_versions, ("Locate database",))
+    report.attempt("Checkout ComfyUI", lambda: checkout_comfy(versions[0]), ("Read version pins",))
+    report.attempt("Prepare persistent directories", prepare_directories, ("Checkout ComfyUI",))
+    report.attempt("Prepare Python", lambda: prepare_python(versions[1]), ("Checkout ComfyUI",))
+    report.attempt("Prepare PyTorch", lambda: prepare_torch(*versions[2:]), ("Prepare Python",))
+    report.attempt("Install dependencies", install_dependencies, ("Prepare PyTorch",))
+    report.attempt("Synchronize extensions", configure_extensions, ("Install dependencies", "Prepare persistent directories"))
+    # Asset synchronization does not require a successful GPU check or Torch import.
+    report.attempt("Synchronize models", lambda: sync("models", "update"), ("Prepare Python", "Prepare persistent directories", "Locate database"))
+    report.attempt("Apply configuration", lambda: sync("config", "update", "--database", db / "config-db.json"), ("Prepare Python", "Prepare persistent directories", "Locate database"))
+    report.attempt("Check NVIDIA driver", lambda: check_driver(versions[4]), ("Read version pins",))
+    report.attempt("Check Python dependencies", lambda: run(PY, "-m", "pip", "check"), ("Prepare Python",))
+    report.attempt("Test CUDA execution", lambda: verify_environment(versions[2], versions[4]), ("Prepare PyTorch", "Check NVIDIA driver"))
+    return report.finish()
 
 if __name__ == "__main__":
     try:

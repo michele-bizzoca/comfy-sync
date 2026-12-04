@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from lifecycle_report import PhaseReport
 
 # Resolve workspace paths independently of the current working directory.
 SELF = Path(__file__).resolve().parent
@@ -36,16 +37,6 @@ def sync(name, *args, **kwargs):
     run(PY, SELF / ("sync-" + name + ".py"), *args, **kwargs)
 
 
-def attempt(label, action) -> bool:
-    """Run one update phase without preventing subsequent phases."""
-    try:
-        action()
-    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError):
-        print(f"{label} failed", file=sys.stderr)
-        return False
-    return True
-
-
 def update_extensions() -> None:
     """Update extensions while preserving the Torch constraint established by setup."""
     # Require the setup-generated pin before installing extension dependencies.
@@ -56,22 +47,15 @@ def update_extensions() -> None:
 
 
 def main() -> int:
-    """Attempt all update phases and return a nonzero status if any phase fails."""
-    # Parse help before accessing the installation or database.
+    """Attempt all independent update phases and summarize remaining work."""
     argparse.ArgumentParser(description=__doc__).parse_args()
-    db = database()
-    phases = (
-        ("Extension sync", update_extensions),
-        ("Model sync", lambda: sync("models", "update")),
-        ("Configuration sync", lambda: sync("config", "update", "--database", db / "config-db.json")),
-        ("VERSION MISMATCH OR VERIFICATION", lambda: sync("versions", "verify", "--database", db / "version-db.env")),
-    )
-    # Evaluate every phase, even when an earlier one fails.
-    results = [attempt(label, action) for label, action in phases]
-    if not all(results):
-        print("No automatic version update has been performed.", file=sys.stderr)
-        return 1
-    return 0
+    report = PhaseReport("update")
+    db = report.attempt("Locate database", database)
+    report.attempt("Extension sync", update_extensions, ("Locate database",))
+    report.attempt("Model sync", lambda: sync("models", "update"), ("Locate database",))
+    report.attempt("Configuration sync", lambda: sync("config", "update", "--database", db / "config-db.json"), ("Locate database",))
+    report.attempt("Version verification (no automatic upgrade)", lambda: sync("versions", "verify", "--database", db / "version-db.env"), ("Locate database",))
+    return report.finish()
 
 
 if __name__ == "__main__":

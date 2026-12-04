@@ -2,7 +2,7 @@
 """Record installed ComfyUI assets, configuration and versions.
 
 Capture the current installation into the sibling database, preserving
-existing catalog metadata and staging all outputs before publication.
+existing catalog metadata and staging each successful output before publication.
 """
 
 import argparse
@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from lifecycle_report import PhaseReport
 
 # Resolve workspace paths independently of the current working directory.
 SELF = Path(__file__).resolve().parent
@@ -41,35 +42,27 @@ def sync(name, *args, **kwargs):
     run(PY, SELF / ("sync-" + name + ".py"), *args, **kwargs)
 
 
-def main() -> None:
-    """Validate the installation and record its current state."""
-    # Parse help before accessing the installation or database.
+def main() -> int:
+    """Record independent database files and summarize outstanding work."""
     argparse.ArgumentParser(description=__doc__).parse_args()
-    db = database()
-    config = COMFY / "user/default/comfy.settings.json"
-    if not config.is_file():
-        raise RuntimeError(f"Missing ComfyUI settings: {config}")
-    record_snapshot(db)
+    report = PhaseReport("record")
+    db = report.attempt("Locate database", database)
+    for name, filename in (("versions", "version-db.env"), ("extensions", "extension-db.xlsx"), ("models", "model-db.xlsx"), ("config", "config-db.json")):
+        report.attempt(f"Record {filename}", lambda name=name, filename=filename: record_file(db, name, filename), ("Locate database",))
+    return report.finish()
 
 
-def record_snapshot(db: Path) -> None:
-    """Stage updated catalogs, settings and version pins before replacing database files."""
-    # Stage all outputs before replacing any existing database file.
+def record_file(db: Path, name: str, filename: str) -> None:
+    """Publish only a successfully recorded file; leave failed originals untouched."""
     with tempfile.TemporaryDirectory(prefix=".record.", dir=db) as directory:
-        stage = Path(directory)
-        # Probe versions before recording catalogs, preserving the original preflight order.
-        sync("versions", "record", "--database", stage / "version-db.env")
-        # Seed the staged catalogs with existing metadata when available.
-        for name in reversed(CATALOGS):
-            if (db / name).is_file():
-                shutil.copyfile(db / name, stage / name)
-        # Record against staged copies so synchronization failures leave the originals intact.
-        sync("extensions", "record", "--database", stage / "extension-db.xlsx")
-        sync("models", "record", "--database", stage / "model-db.xlsx")
-        sync("config", "record", "--database", stage / "config-db.json")
-        # Publish each file atomically on the same filesystem; the group is not transactional.
-        for name in RECORD_FILES:
-            os.replace(stage / name, db / name)
+        stage = Path(directory) / filename
+        if filename in CATALOGS and (db / filename).is_file():
+            shutil.copyfile(db / filename, stage)
+        if name == "config" and not (COMFY / "user/default/comfy.settings.json").is_file():
+            raise RuntimeError("Missing ComfyUI settings")
+        sync(name, "record", "--database", stage)
+        os.replace(stage, db / filename)
+
 
 if __name__ == "__main__":
     try:
