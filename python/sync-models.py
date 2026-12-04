@@ -16,7 +16,7 @@ import sys
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -389,28 +389,41 @@ def transfer(model, temp, state_path, scratch, connections, progress=None):
             done = sum(min(block, total - i * block) for i in completed)
             last = started
             with ThreadPoolExecutor(max_workers=connections) as pool:
-                futures = [
-                    pool.submit(
-                        download_segment, client, model, temp, headers,
-                        etag, total, block, index,
-                    )
-                    for index in range(count) if index not in completed
-                ]
-                for future in as_completed(futures):
-                    try:
-                        i, size = future.result()
-                    except Exception as e:
-                        failures.append(e)
-                        continue
-                    # Only the coordinator records ranges after workers have flushed them.
-                    completed.add(i)
-                    received += size
-                    done += size
-                    state['completed'] = sorted(completed)
-                    save_download_state(scratch, state_path, state)
-                    if time.monotonic() - last >= 2:
-                        report(done, total)
-                        last = time.monotonic()
+                remaining = iter(index for index in range(count) if index not in completed)
+                def submit_next():
+                    index = next(remaining, None)
+                    if index is not None:
+                        return pool.submit(
+                            download_segment, client, model, temp, headers,
+                            etag, total, block, index,
+                        )
+                    return None
+
+                pending = {future for _ in range(connections)
+                           if (future := submit_next()) is not None}
+                while pending:
+                    ready, pending = wait(pending, return_when=FIRST_COMPLETED)
+                    for future in ready:
+                        try:
+                            i, size = future.result()
+                        except Exception as e:
+                            failures.append(e)
+                            continue
+                        # Only the coordinator records ranges after workers have flushed them.
+                        completed.add(i)
+                        received += size
+                        done += size
+                        state['completed'] = sorted(completed)
+                        save_download_state(scratch, state_path, state)
+                        if time.monotonic() - last >= 2:
+                            report(done, total)
+                            last = time.monotonic()
+                    # Drain in-flight ranges, but never schedule new ones after a failure.
+                    if not failures:
+                        for _ in ready:
+                            future = submit_next()
+                            if future is not None:
+                                pending.add(future)
             report(done, total)
             # Preserve successful ranges even if another range exhausts its retries.
             if failures:
