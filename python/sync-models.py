@@ -26,6 +26,7 @@ from zipfile import BadZipFile, ZipFile, is_zipfile
 
 FIELDS = ('Name', 'Version', 'Folder', 'Filename', 'Size', 'Hash', 'Link', 'Enable')
 # Stream in 1 MiB buffers; schedule independently resumable 16 MiB ranges.
+READ_IDLE_TIMEOUT = 30.0
 CHUNK = 1024 * 1024
 RANGE_BLOCK = 16 * CHUNK
 
@@ -265,6 +266,9 @@ def download_segment(client, model, temp, headers, etag, total, block, index):
                         raise DownloadError('incomplete range')
                     os.fsync(f.fileno())
             return index, hi - lo + 1
+        except httpx.ReadTimeout:
+            # A stalled connection must not restart its inactivity timer via retries.
+            raise DownloadError('download stalled: no data received for 30 seconds') from None
         except (httpx.HTTPError, OSError, DownloadError):
             if attempt == 5:
                 raise
@@ -334,7 +338,7 @@ def transfer(model, temp, state_path, scratch, connections, progress=None):
         else:
             progress(model.path, line, fraction, speed)
 
-    with httpx.Client(timeout=httpx.Timeout(connect=10.0, read=15.0, write=10.0, pool=10.0), follow_redirects=False, trust_env=False) as client:
+    with httpx.Client(timeout=httpx.Timeout(connect=10.0, read=READ_IDLE_TIMEOUT, write=10.0, pool=10.0), follow_redirects=False, trust_env=False) as client:
         state = load_download_state(state_path, identity, temp)
         # Completed payloads still undergo size and hash validation in download().
         if state.get('complete'):
