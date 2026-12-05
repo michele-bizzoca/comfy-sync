@@ -246,8 +246,8 @@ Use `./comfy-sync.sh COMMAND [ARGUMENTS...]` (or `comfy-sync.bat COMMAND [ARGUME
 ### Models and extensions
 
 ```sh
-python python/sync-models.py {update|add|remove|verify|check|record} [options]
-python python/sync-extensions.py {update|add|remove|verify|check|record} [options]
+python python/sync-models.py {update|add|remove|verify|check|record|compile} [options]
+python python/sync-extensions.py {update|add|remove|verify|check|record|compile} [options]
 ```
 
 | Mode | Models | Extensions |
@@ -258,6 +258,7 @@ python python/sync-extensions.py {update|add|remove|verify|check|record} [option
 | verify | Check presence, size, SHA-256 and extras. | Check origin, HEAD, local changes and extras. |
 | check | Validate XLSX schema and rows only. | Validate XLSX schema and rows only. |
 | record | Rebuild inventory from disk. | Rebuild inventory from Git repositories. |
+| compile | Complete link-only rows using direct binary download metadata. | Complete link-only rows using the remote repository name. |
 
 | Option | Default / scope |
 | --- | --- |
@@ -283,6 +284,12 @@ python python/sync-extensions.py verify --directory ../comfy-extensions
 ```
 
 Exit status: 0 success (including dry-run plans), 1 operational/validation failure or real verify discrepancies, 2 argparse usage errors.
+
+### Compile link-only rows
+
+Enter a direct HTTPS download URL (models) or HTTPS Git repository URL (extensions) in the Link column, leaving every other cell in that row blank. Run `sync-models compile` or `sync-extensions compile`. Existing populated rows and blank rows are left in place. The workbook is staged, validated and atomically replaced only after all rows succeed. `--dry-run` lists candidate rows without network access or writes.
+
+Model compilation streams the entire binary response to compute the byte size and SHA-256 without installing the model. The filename comes from Content-Disposition or the final URL; Name defaults to the filename stem, Version to `?`, Folder remains empty and Enable remains blank until reviewed. ZIP archives and unsupported filename extensions are rejected. Set the intended Folder and Enable before deploying. Extension compilation derives Name from the repository URL and checks remote HEAD; Commit remains blank to follow the default branch. Neither operation modifies the managed installation.
 
 ### Versions, configuration and tokens
 
