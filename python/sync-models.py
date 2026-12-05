@@ -19,7 +19,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from contextlib import closing
 from email.message import Message
-from urllib.parse import unquote
+from urllib.parse import unquote, parse_qs
 from catalog_compile import compile_catalog
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -764,7 +764,89 @@ def run_downloads(args, root, plan):
 
 
 
+CIVITAI_FOLDERS = {
+    'checkpoint': 'checkpoints', 'lora': 'loras', 'locon': 'loras',
+    'dora': 'loras', 'textualinversion': 'embeddings',
+    'hypernetwork': 'hypernetworks', 'controlnet': 'controlnet',
+    'vae': 'vae', 'upscaler': 'upscale_models', 'motionmodule': 'animatediff_models',
+    'poses': 'poses', 'wildcards': 'wildcards', 'clip': 'clip',
+}
+
+
+def civitai_metadata(url):
+    """Resolve a model presentation page to its primary downloadable file."""
+    import httpx
+    parsed = urlsplit(url)
+    match = re.fullmatch(r'/models/([0-9]+)(?:/[^/]*)?/?', parsed.path)
+    if token_key(url) != 'TOKEN_CA' or not match:
+        return None
+    if parsed.scheme != 'https' or parsed.username is not None or parsed.password is not None:
+        raise ValueError('unsafe Civitai page URL')
+    requested = parse_qs(parsed.query, keep_blank_values=True).get('modelVersionId', [])
+    if requested and (len(requested) != 1 or not requested[0].isdecimal()):
+        raise ValueError('invalid Civitai modelVersionId')
+    endpoint = f'https://{parsed.hostname}/api/v1/models/{match[1]}'
+    headers = {'Accept': 'application/json', 'User-Agent': 'comfy-model-sync/0.1'}
+    token = auth_token(endpoint)
+    if token:
+        headers['Authorization'] = f'Bearer {token}'
+    try:
+        with httpx.Client(timeout=30.0, follow_redirects=False, trust_env=False) as client:
+            response = client.get(endpoint, headers=headers)
+            if response.status_code != 200:
+                raise DownloadError(f'Civitai API HTTP {response.status_code}')
+            model = response.json()
+    except (httpx.HTTPError, ValueError):
+        raise DownloadError('cannot retrieve Civitai model metadata') from None
+    if not isinstance(model, dict):
+        raise ValueError('invalid Civitai model metadata')
+    versions = model.get('modelVersions') or []
+    if requested:
+        versions = [v for v in versions if str(v.get('id')) == requested[0]]
+    if not versions:
+        raise ValueError('requested Civitai version unavailable')
+    version = versions[0]
+    files = [f for f in version.get('files', []) if f.get('type') == 'Model']
+    if not files:
+        files = [f for f in version.get('files', []) if f.get('primary') is True]
+    primary = [f for f in files if f.get('primary') is True]
+    if len(primary) == 1:
+        file = primary[0]
+    elif len(files) == 1:
+        file = files[0]
+    else:
+        raise ValueError('Civitai version has no unambiguous primary model file')
+    link = file.get('downloadUrl')
+    if not isinstance(link, str):
+        raise ValueError('Civitai file has no download URL')
+    target = urlsplit(link)
+    if (target.scheme != 'https' or token_key(link) != 'TOKEN_CA'
+            or target.username is not None or target.password is not None):
+        raise ValueError('unsafe Civitai download URL')
+    folder = CIVITAI_FOLDERS.get(str(model.get('type', '')).casefold())
+    if folder is None:
+        raise ValueError(f'unsupported Civitai model type: {model.get("type")}')
+    name, version_name = model.get('name'), version.get('name')
+    if not isinstance(name, str) or not name.strip() or not isinstance(version_name, str) or not version_name.strip():
+        raise ValueError('missing Civitai model name or version')
+    metadata = compile_direct_model(link)
+    expected_name = file.get('name')
+    expected_hash = (file.get('hashes') or {}).get('SHA256')
+    if expected_name and metadata['filename'] != expected_name:
+        raise ValueError('Civitai filename differs from API metadata')
+    if expected_hash and metadata['hash'].lower() != str(expected_hash).lower():
+        raise ValueError('Civitai SHA-256 differs from API metadata')
+    metadata.update(name=name, version=version_name, folder=folder, link=link)
+    return metadata
+
+
 def compile_model(url):
+    """Compile a direct download or a Civitai presentation page."""
+    metadata = civitai_metadata(url)
+    return metadata if metadata is not None else compile_direct_model(url)
+
+
+def compile_direct_model(url):
     """Stream a direct model payload to discover filename, size and digest."""
     import httpx
     headers = {'User-Agent': 'comfy-model-sync/0.1', 'Accept-Encoding': 'identity'}
