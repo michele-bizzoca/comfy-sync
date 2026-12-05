@@ -7,6 +7,11 @@ usage() {
         'Commands: setup update record start sync-models sync-extensions sync-versions sync-config sync-tokens'
 }
 
+if [[ $# -eq 0 ]]; then
+    usage
+    exit 0
+fi
+
 # Restrict dispatch to known entry points rather than accepting arbitrary paths.
 case "${1:-}" in
     -h|--help)
