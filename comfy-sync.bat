@@ -1,6 +1,7 @@
 @echo off
 rem Dispatch lifecycle and synchronization commands to Python on Windows.
 setlocal DisableDelayedExpansion
+if "%1"=="" goto help
 set "command=%~1"
 if not defined command goto invalid
 if "%command%"=="--help" goto help
