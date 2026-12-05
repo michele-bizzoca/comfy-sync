@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
+from catalog_compile import compile_catalog
 from pathlib import Path
 from urllib.parse import urlsplit
 from xml.etree.ElementTree import ParseError
@@ -355,8 +356,24 @@ def apply_plan(plan, root, python):
         )
 
 
+def compile_extension(url):
+    """Derive the repository name and validate its remote default branch."""
+    parsed = urlsplit(url)
+    if (parsed.scheme != 'https' or not parsed.hostname
+            or parsed.username is not None or parsed.password is not None
+            or parsed.query or parsed.fragment):
+        raise ValueError('HTTPS repository URL without credentials required')
+    name = parsed.path.rstrip('/').rsplit('/', 1)[-1].removesuffix('.git')
+    if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', name) or name in RESERVED_ENTRIES:
+        raise ValueError('unsafe extension name')
+    resolve_commit(Extension(name, url, ''), Path.cwd())
+    return {'name': name}
+
+
 def run(args):
     """Dispatch catalog validation, recording, verification or synchronization."""
+    if args.command == 'compile':
+        return compile_catalog(args, FIELDS, compile_extension, load_manifest)
     if args.command == 'record':
         return record(args)
 
@@ -401,7 +418,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         'command',
-        choices=('update', 'add', 'remove', 'verify', 'check', 'record'),
+        choices=('update', 'add', 'remove', 'verify', 'check', 'record', 'compile'),
     )
     parser.add_argument(
         '--database', type=Path,
