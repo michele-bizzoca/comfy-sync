@@ -15,6 +15,7 @@ Comfy Sync is a command-line deployment and inventory toolkit. Its primary targe
 | `setup` | Provision ComfyUI and its runtime, then synchronize assets and settings. |
 | `update` | Reconcile assets and settings and report runtime version mismatches. |
 | `record` | Capture the current installation into the database. |
+| `compile` | Complete link-only rows in the model and extension catalogs. |
 | `start` | Launch ComfyUI with managed directories and forwarded launch options. |
 
 Five independent synchronizers provide finer control:
@@ -51,6 +52,7 @@ workspace/
       setup.py
       update.py
       record.py
+      compile.py
       start.py
       sync-models.py
       sync-extensions.py
@@ -326,6 +328,10 @@ Uses the existing venv and Torch constraints. Updates extensions and models, cop
 ### record
 
 Reverse inventory operation: checks local release tag and actual venv versions, stages existing model/extension catalogs, invokes both record modes, copies installed settings and writes version-db.env. Attempts each record independently, publishes each successfully staged file atomically, preserves failed originals, and reports remaining work with a nonzero exit status if incomplete. The four replacements are not one transaction. Token file is unchanged. No dry-run option on the lifecycle command; use individual Python record dry-runs to preview. Stop ComfyUI or avoid concurrent modifications during capture.
+
+### compile
+
+Runs extension and model compilation independently, reports both results and returns nonzero if either fails. Each catalog is published separately. Does not change the installation. Use `./comfy-sync.sh compile --dry-run` to list candidate rows without network access or writes. The Windows dispatcher accepts the same command.
 
 ### start
 
