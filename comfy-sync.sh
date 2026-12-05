@@ -4,7 +4,7 @@ set -euo pipefail
 
 usage() {
     printf '%s\n' 'Usage: comfy-sync.sh COMMAND [ARGUMENTS...]' \
-        'Commands: setup update record start sync-models sync-extensions sync-versions sync-config sync-tokens'
+        'Commands: setup update record compile start sync-models sync-extensions sync-versions sync-config sync-tokens'
 }
 
 if [[ $# -eq 0 ]]; then
@@ -18,7 +18,7 @@ case "${1:-}" in
         usage
         exit 0
         ;;
-    setup|update|record|start|sync-models|sync-extensions|sync-versions|sync-config|sync-tokens)
+    setup|update|record|compile|start|sync-models|sync-extensions|sync-versions|sync-config|sync-tokens)
         command="$1"
         shift
         ;;
