@@ -24,8 +24,11 @@ def compile_catalog(args, fields, complete, validate):
             if any(c.data_type in ('f', 'e') for c in cells) or any(values[len(header):]):
                 raise ValueError(f'XLSX row {number}: unexpected cells or formulas')
             row = dict(zip(header, values))
-            if not row['link'] or any(v for k, v in row.items() if k != 'link'):
+            # Enable is an independent selection flag, not model metadata.
+            if not row['link'] or any(v for k, v in row.items() if k not in ('link', 'enable')):
                 continue
+            if row.get('enable', '').lower() not in ('', 'x'):
+                raise ValueError(f'XLSX row {number}: enabled must be X or empty')
             print(f'COMPILE row {number}', flush=True)
             count += 1
             if args.dry_run:
@@ -35,6 +38,8 @@ def compile_catalog(args, fields, complete, validate):
             except (ValueError, RuntimeError, OSError) as exc:
                 raise ValueError(f'XLSX row {number}: {exc}') from None
             for key, value in metadata.items():
+                if key == 'enable' and row.get('enable'):
+                    continue
                 cell = sheet.cell(number, columns[key], value)
                 if isinstance(value, str):
                     cell.data_type = 's'
