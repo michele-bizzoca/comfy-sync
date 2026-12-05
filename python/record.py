@@ -18,7 +18,7 @@ from lifecycle_report import PhaseReport
 SELF = Path(__file__).resolve().parent
 PARENT = SELF.parent.parent
 COMFY = PARENT / "comfy-ui"
-PY = COMFY / ".venv/bin/python"
+PY = PARENT / "comfy-venv/bin/python"
 CATALOGS = ("extension-db.xlsx", "model-db.xlsx")
 # Only these files are replaced; the token database is left untouched.
 RECORD_FILES = (*CATALOGS, "config-db.json", "version-db.env")

@@ -14,7 +14,7 @@ from pathlib import Path
 # Resolve the workspace independently of the caller’s working directory.
 WORKSPACE = Path(__file__).resolve().parents[2]
 COMFY = WORKSPACE / "comfy-ui"
-PYTHON = COMFY / ".venv/bin/python"
+PYTHON = WORKSPACE / "comfy-venv/bin/python"
 DEFAULT_PORT = "8188"
 
 

@@ -1032,7 +1032,7 @@ class ExtensionTests(WorkspaceTestCase):
         requirements = target / 'requirements.txt'
         requirements.touch()
         explicit = self.base / 'other-venv' / 'bin' / 'python'
-        default = Path(extensions.__file__).resolve().parent.parent.parent / 'comfy-ui' / '.venv' / 'bin' / 'python'
+        default = Path(extensions.__file__).resolve().parent.parent.parent / 'comfy-venv' / 'bin' / 'python'
         for options, expected in (([], default), (['--python', str(explicit)], explicit)):
             with self.subTest(options=options), patch.object(extensions, 'problem', return_value='missing'), patch.object(extensions, 'clean'), patch.object(extensions, 'install'), patch.object(extensions.subprocess, 'run') as run:
                 self.assertEqual(self.call('add', *options)[0], 0)

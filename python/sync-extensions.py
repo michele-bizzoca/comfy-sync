@@ -374,7 +374,7 @@ def resolve_defaults(args):
     if args.extensions_dir is None:
         args.extensions_dir = base / 'comfy-extensions'
     args.python = (
-        args.python or base / 'comfy-ui' / '.venv' / 'bin' / 'python'
+        args.python or base / 'comfy-venv' / 'bin' / 'python'
     ).absolute()
     return args
 
@@ -393,7 +393,7 @@ def main(argv=None):
     parser.add_argument('--directory', dest='extensions_dir', type=Path)
     parser.add_argument(
         '--python', type=Path,
-        help='Python executable for extension requirements (default: ../comfy-ui/.venv/bin/python relative to script)',
+        help='Python executable for extension requirements (default: ../comfy-venv/bin/python relative to script)',
     )
     parser.add_argument('--dry-run', action='store_true')
 

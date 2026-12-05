@@ -64,8 +64,8 @@ workspace/
     config-db.json
     version-db.env
     token-db.env
+  comfy-venv/
   comfy-ui/
-    .venv/
     user/default/comfy.settings.json
     comfy-extension-paths.yaml
   comfy-models/
@@ -73,6 +73,8 @@ workspace/
   comfy-input/
   comfy-output/
 ```
+
+The managed virtual environment is the sibling directory `comfy-venv/`. Setup creates it at that location; existing `comfy-ui/.venv/` environments are not migrated automatically.
 
 Exactly one sibling directory matching `comfy-db*` is required for automatic discovery. Explicit database paths override catalog discovery in the Python managers, but model authentication may still require the sibling token database. Use dedicated managed directories: update and remove can delete unlisted entries. Do not store unrelated files there.
 
@@ -258,7 +260,7 @@ python python/sync-extensions.py {update|add|remove|verify|check|record} [option
 | --database PATH | model-db.xlsx or extension-db.xlsx in unique sibling comfy-db* |
 | --directory PATH | sibling comfy-models or comfy-extensions |
 | --dry-run | No writes, downloads, installs or deletions. Model verify skips hashes; extension verify still inspects Git. Check with dry-run is a no-op. |
-| --python PATH | Extensions only; sibling comfy-ui/.venv/bin/python for requirements installation. |
+| --python PATH | Extensions only; sibling comfy-venv/bin/python for requirements installation. |
 | --parallel-downloads N | Models only; default 8 concurrent model downloads. |
 | --connections-per-download N | Models only; default 4 connections per model. |
 | --help | CLI usage |
@@ -272,7 +274,7 @@ python python/sync-models.py check
 python python/sync-models.py update --dry-run
 python python/sync-models.py verify
 python python/sync-models.py record --database /tmp/model-db.xlsx
-python python/sync-extensions.py add --python ../comfy-ui/.venv/bin/python
+python python/sync-extensions.py add --python ../comfy-venv/bin/python
 python python/sync-extensions.py verify --directory ../comfy-extensions
 ```
 
@@ -304,7 +306,7 @@ All three accept `--database PATH` (the file itself, not a directory) and `--dry
 
 ### setup
 
-Provisions the installation from the database. Checks driver compatibility, fetches/checks out ComfyUI release, moves initial models/custom_nodes/input/output directories out when applicable, creates managed directories and venv, checks existing Torch, torchvision and torchaudio before installing pinned CUDA Torch, then installs requirements plus additional runtime dependencies, writes Torch constraints and extension-path YAML inside comfy-ui, updates extensions, runs pip check and CUDA smoke test, updates models and copies settings. Attempts independent phases despite errors, skips phases with failed prerequisites, and prints a final report of completed, failed and skipped work. Returns nonzero if work remains. If all three Torch packages import successfully, Torch and CUDA versions match the database, and declared Torch dependencies of torchvision and torchaudio are satisfied, Setup skips both wheel-resolution dry-run and Torch installation. Otherwise it runs the original resolution and installation steps. The final CUDA smoke test and pip check still run. Setup can generally be rerun after completed stages, but recovery from an interrupted command is not guaranteed. Not a transactional installer; back up existing installations before running.
+Provisions the installation from the database. Checks driver compatibility, fetches/checks out ComfyUI release, moves initial models/custom_nodes/input/output directories out when applicable, creates managed directories and venv, checks existing Torch, torchvision and torchaudio before installing pinned CUDA Torch, then installs requirements plus additional runtime dependencies, writes Torch constraints inside comfy-venv and extension-path YAML inside comfy-ui, updates extensions, runs pip check and CUDA smoke test, updates models and copies settings. Attempts independent phases despite errors, skips phases with failed prerequisites, and prints a final report of completed, failed and skipped work. Returns nonzero if work remains. If all three Torch packages import successfully, Torch and CUDA versions match the database, and declared Torch dependencies of torchvision and torchaudio are satisfied, Setup skips both wheel-resolution dry-run and Torch installation. Otherwise it runs the original resolution and installation steps. The final CUDA smoke test and pip check still run. Setup can generally be rerun after completed stages, but recovery from an interrupted command is not guaranteed. Not a transactional installer; back up existing installations before running.
 
 ### update
 

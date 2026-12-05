@@ -12,7 +12,7 @@ from pathlib import Path
 SELF = Path(__file__).resolve().parent
 PARENT = SELF.parent.parent
 COMFY = PARENT / "comfy-ui"
-PY = COMFY / ".venv/bin/python"
+PY = PARENT / "comfy-venv/bin/python"
 URL = "https://github.com/Comfy-Org/ComfyUI.git"
 
 

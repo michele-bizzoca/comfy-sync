@@ -20,7 +20,7 @@ from lifecycle_report import PhaseReport
 SELF = Path(__file__).resolve().parent
 PARENT = SELF.parent.parent
 COMFY = PARENT / "comfy-ui"
-PY = COMFY / ".venv/bin/python"
+PY = PARENT / "comfy-venv/bin/python"
 URL = "https://github.com/Comfy-Org/ComfyUI.git"
 
 
@@ -105,7 +105,7 @@ def prepare_python(python_version: str) -> None:
         run("sudo", "apt", "update")
         run("sudo", "apt", "install", "-y", interpreter, interpreter + "-venv")
     status(f"Preparing Python {python_version} virtual environment...")
-    run(interpreter, "-m", "venv", COMFY / ".venv")
+    run(interpreter, "-m", "venv", PARENT / "comfy-venv")
     run(PY, "-c", 'import sys; assert ".".join(map(str, sys.version_info[:2])) == sys.argv[1]', python_version)
     status("Checking for pip updates...")
     run(PY, "-m", "pip", "install", "--upgrade", "pip")
@@ -125,7 +125,7 @@ def prepare_torch(tv: str, cuda: str, required: str) -> None:
     else:
         status("Installed PyTorch packages are compatible.")
     # Propagate the Torch pin to subsequent pip installations in child processes.
-    constraints = COMFY / ".venv/comfy-constraints.txt"
+    constraints = PARENT / "comfy-venv/comfy-constraints.txt"
     constraints.write_text("torch==" + tv + "\n")
     os.environ["PIP_CONSTRAINT"] = str(constraints)
 

@@ -11,7 +11,7 @@ for %%C in (setup update record start sync-models sync-extensions sync-versions 
 goto invalid
 
 :dispatch
-set "python=%~dp0..\comfy-ui\.venv\Scripts\python.exe"
+set "python=%~dp0..\comfy-venv\Scripts\python.exe"
 rem Setup alone can bootstrap a missing managed virtual environment.
 if "%command%"=="setup" if not exist "%python%" set "python=python"
 

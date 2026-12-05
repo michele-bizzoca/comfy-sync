@@ -16,7 +16,7 @@ from lifecycle_report import PhaseReport
 SELF = Path(__file__).resolve().parent
 PARENT = SELF.parent.parent
 COMFY = PARENT / "comfy-ui"
-PY = COMFY / ".venv/bin/python"
+PY = PARENT / "comfy-venv/bin/python"
 
 
 def database() -> Path:
@@ -40,7 +40,7 @@ def sync(name, *args, **kwargs):
 def update_extensions() -> None:
     """Update extensions while preserving the Torch constraint established by setup."""
     # Require the setup-generated pin before installing extension dependencies.
-    constraints = COMFY / ".venv/comfy-constraints.txt"
+    constraints = PARENT / "comfy-venv/comfy-constraints.txt"
     if not constraints.is_file():
         raise RuntimeError("Missing pip constraints; run setup first")
     sync("extensions", "update", env=dict(os.environ, PIP_CONSTRAINT=str(constraints)))
