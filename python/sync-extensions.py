@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mirror ComfyUI custom_nodes against a commit-pinned XLSX manifest."""
+"""Mirror ComfyUI custom_nodes against a XLSX manifest with optional commit pins."""
 import argparse
 import os
 import re
@@ -23,7 +23,7 @@ RESERVED_ENTRIES = frozenset({
 
 @dataclass(frozen=True)
 class Extension:
-    """Catalog identity, HTTPS origin and exact Git revision."""
+    """Catalog identity, HTTPS origin and optional Git revision."""
 
     name: str
     url: str
@@ -45,7 +45,7 @@ class SyncPlan:
 
 
 def load_manifest(path):
-    """Read and validate the first worksheet as a nonempty, commit-pinned catalog."""
+    """Read and validate the first worksheet as a nonempty catalog with optional commit pins."""
     from openpyxl import load_workbook
     result, names = {}, set()
     workbook = load_workbook(path, read_only=True, keep_links=False)
@@ -76,8 +76,8 @@ def load_manifest(path):
                         or parsed.username is not None or parsed.password is not None
                         or parsed.query or parsed.fragment):
                     raise ValueError('HTTPS repository URL without credentials required')
-                if not re.fullmatch(r'[0-9a-fA-F]{40}', commit):
-                    raise ValueError('full Git commit SHA required')
+                if commit and not re.fullmatch(r'[0-9a-fA-F]{40}', commit):
+                    raise ValueError('full Git commit SHA or blank required')
                 result[name] = Extension(name, url, commit.lower())
                 names.add(name.casefold())
             except ValueError as e:
@@ -102,6 +102,17 @@ def git(path, *args):
             f'git {args[0]} failed for {path.name} (exit {completed.returncode})'
         )
     return completed.stdout.strip()
+
+def resolve_commit(ext, root):
+    """Resolve an unpinned extension to the remote default branch HEAD."""
+    if ext.commit:
+        return ext
+    output = git(root, 'ls-remote', '--exit-code', '--', ext.url, 'HEAD')
+    match = re.fullmatch(r'([0-9a-fA-F]{40})\s+HEAD', output)
+    if not match:
+        raise ValueError(f'cannot resolve remote HEAD for {ext.name}')
+    return Extension(ext.name, ext.url, match.group(1).lower())
+
 
 def repository(path):
     """Recognize standalone repositories with a real .git directory."""
@@ -240,11 +251,16 @@ def scan_entries(root, catalog):
 def make_plan(root, catalog, command):
     """Compare disk state with the catalog and select operations for the requested mode."""
     entries = scan_entries(root, catalog)
-    changes = [
-        (extension, reason)
-        for extension in catalog.values()
-        if (reason := problem(extension, root / extension.name))
-    ]
+    # Resolve floating revisions before any mutation; remove only needs names.
+    changes = []
+    for extension in catalog.values():
+        if command == 'remove' and not extension.commit:
+            reason = None if extension.name in entries else 'missing'
+        else:
+            extension = resolve_commit(extension, root)
+            reason = problem(extension, root / extension.name)
+        if reason:
+            changes.append((extension, reason))
     extras = sorted(set(entries) - set(catalog))
     # Add mode never deletes extras; remove mode never installs or replaces entries.
     installs = changes if command in ('update', 'add') else []
