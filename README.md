@@ -22,14 +22,14 @@ Five independent synchronizers provide finer control:
 | Synchronizer | Database | Responsibility |
 | --- | --- | --- |
 | `sync-models` | model-db.xlsx | Model inventory, download, integrity verification and reconciliation. |
-| `sync-extensions` | extension-db.xlsx | Git extension inventory and pinned checkouts. |
+| `sync-extensions` | extension-db.xlsx | Git extension inventory and optional commit pins. |
 | `sync-versions` | version-db.env | Validate, compare and record runtime versions. |
 | `sync-config` | config-db.json | Copy native ComfyUI settings in either direction. |
 | `sync-tokens` | token-db.env | Validate literal credential assignments locally. |
 
 The database describes the desired installation; the managed directories hold its actual state. Setup and Update work toward the desired state; Record captures the installed state. Start runs the installation without reconciling it.
 
-Models and extensions are stored outside the ComfyUI checkout. The model downloader supports parallel transfers, resumable ranged downloads where supported, SHA-256 verification and ZIP extraction. Extensions are pinned to exact Git commits. This is an inventory-based deployment tool, not a complete backup or a fully locked dependency environment.
+Models and extensions are stored outside the ComfyUI checkout. The model downloader supports parallel transfers, resumable ranged downloads where supported, SHA-256 verification and ZIP extraction. Extensions can be pinned to exact Git commits or follow their remote default branch. This is an inventory-based deployment tool, not a complete backup or a fully locked dependency environment.
 
 > **Important:** Update and remove can delete files or repositories absent from the desired inventory. Use dedicated managed directories, inspect dry-run plans and maintain backups.
 
@@ -177,7 +177,7 @@ One row per standalone Git extension repository.
 | --- | --- | --- |
 | Name | Text | Directory name; ASCII letters/digits/underscore initially, then letters/digits/underscore/dot/hyphen. Case-insensitive uniqueness. |
 | Link | Text | HTTPS Git repository URL, no userinfo, query or fragment. |
-| Commit | Text | Full 40-character hexadecimal Git commit SHA, not a branch or tag. |
+| Commit | Text | Full 40-character hexadecimal Git commit SHA, or blank to follow the remote default branch. Branch names and tags are not accepted. |
 
 Example (illustrative, not a real commit):
 
@@ -192,11 +192,11 @@ git -C ../comfy-extensions/ComfyUI-Example remote get-url origin
 git -C ../comfy-extensions/ComfyUI-Example rev-parse HEAD
 ```
 
-There is no Enable column. All rows are desired extensions. The manager compares origin (ignoring trailing slash and .git), HEAD and local changes. It clones/fetches the pinned commit and checks out detached HEAD. Replacement/removal refuses non-standalone repositories and repositories with tracked, untracked or ignored changes. Symlinks are refused. Built-in entries __pycache__, example_node.py.example and websocket_image_save.py are skipped during filesystem reconciliation; do not list them in the catalog.
+There is no Enable column. All rows are desired extensions. The manager compares origin (ignoring trailing slash and .git), HEAD and local changes. For blank Commit cells, update, add and verify resolve the remote default branch HEAD at the start of planning (including dry-run); check validates the catalog without network access, and remove does not resolve blank commits. Installation clones/fetches the resolved or pinned commit and checks out detached HEAD. Blank cells are not rewritten during synchronization. Replacement/removal refuses non-standalone repositories and repositories with tracked, untracked or ignored changes. Symlinks are refused. Built-in entries __pycache__, example_node.py.example and websocket_image_save.py are skipped during filesystem reconciliation; do not list them in the catalog.
 
 Requirements are installed only for extensions installed or replaced in that invocation, using the selected Python executable. After preflight cleanliness checks, extra repositories are removed before any cloning or requirements installation. A later installation or pip failure does not restore deleted extras. Replacement of an existing desired repository still stages its new checkout before swapping it in. The operation is not a global transaction.
 
-Record reads each immediate standalone Git repository's directory name, origin and HEAD. Non-repositories and unreadable origins are skipped with warnings. It does not capture uncommitted changes, local files or dependency versions. Unsupported origins (such as SSH URLs) fail catalog validation before replacement. Missing extensions are omitted.
+Record reads each immediate standalone Git repository's directory name, origin and HEAD, recording an explicit commit even if the previous catalog cell was blank. Non-repositories and unreadable origins are skipped with warnings. It does not capture uncommitted changes, local files or dependency versions. Unsupported origins (such as SSH URLs) fail catalog validation before replacement. Missing extensions are omitted.
 
 ### config-db.json
 
