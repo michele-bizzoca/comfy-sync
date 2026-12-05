@@ -18,6 +18,9 @@ import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from contextlib import closing
+from email.message import Message
+from urllib.parse import unquote
+from catalog_compile import compile_catalog
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from urllib.parse import urljoin, urlsplit
@@ -761,12 +764,55 @@ def run_downloads(args, root, plan):
 
 
 
+def compile_model(url):
+    """Stream a direct model payload to discover filename, size and digest."""
+    import httpx
+    headers = {'User-Agent': 'comfy-model-sync/0.1', 'Accept-Encoding': 'identity'}
+    token = auth_token(url)
+    if token:
+        headers['Authorization'] = f'Bearer {token}'
+    digest = hashlib.sha256()
+    size = 0
+    with httpx.Client(timeout=httpx.Timeout(connect=10.0, read=READ_IDLE_TIMEOUT,
+                                            write=10.0, pool=10.0),
+                      follow_redirects=False, trust_env=False) as client:
+        try:
+            with closing(stream(client, url, headers)) as response:
+                if response.status_code != 200:
+                    raise DownloadError(f'HTTP {response.status_code}')
+                kind = response.headers.get('content-type', '').split(';')[0].lower()
+                if kind.startswith('text/') or kind in ('application/json', 'application/zip',
+                                                       'application/x-zip-compressed'):
+                    raise DownloadError('direct binary model download required')
+                disposition = Message()
+                disposition['Content-Disposition'] = response.headers.get('content-disposition', '')
+                filename = disposition.get_filename() or unquote(urlsplit(str(response.url)).path.rsplit('/', 1)[-1])
+                relative_path('', filename)
+                if Path(filename).suffix.lower() not in (
+                    '.safetensors', '.ckpt', '.pt', '.pth', '.bin', '.gguf', '.onnx',
+                    '.pkl', '.model', '.tflite', '.weights', '.npz', '.sft'
+                ):
+                    raise DownloadError('cannot identify a supported model filename')
+                for data in response.iter_raw(CHUNK):
+                    digest.update(data)
+                    size += len(data)
+                length = response.headers.get('content-length', '')
+                if not size or (length.isdecimal() and size != int(length)):
+                    raise DownloadError('empty or incomplete model response')
+        except httpx.HTTPError:
+            raise DownloadError('model metadata download failed') from None
+    return {'name': Path(filename).stem, 'version': '?', 'filename': filename,
+            'size': size, 'hash': digest.hexdigest(), 'enable': ''}
+
+
 def run(args):
     """Dispatch the requested mode and perform preflight before modifying files."""
     if args.command == 'check' and args.dry_run:
         return 0
     if args.database.suffix.lower() != '.xlsx':
         raise ValueError('manifest must have the .xlsx extension')
+    if args.command == 'compile':
+        return compile_catalog(args, FIELDS, compile_model, load_manifest)
     if args.command == 'record':
         return record(args)
     manifest = args.database.resolve(strict=True)
@@ -818,7 +864,7 @@ def resolve_defaults(args):
     script_dir = Path(__file__).resolve().parent.parent
     if args.database is None:
         args.database = discover_database(script_dir)
-    if args.command != 'check' and args.models_dir is None:
+    if args.command not in ('check', 'compile') and args.models_dir is None:
         args.models_dir = script_dir.parent / 'comfy-models'
         if not args.models_dir.is_dir():
             raise ValueError(f'default models directory does not exist or is not a directory: {args.models_dir}; specify --directory')
@@ -836,8 +882,8 @@ def main(argv=None):
     )
     parser.add_argument(
         'command',
-        choices=('update', 'add', 'remove', 'verify', 'check', 'record'),
-        help='verify checks model files; check validates the XLSX only',
+        choices=('update', 'add', 'remove', 'verify', 'check', 'record', 'compile'),
+        help='verify checks model files; check validates XLSX; compile completes link-only rows',
     )
     parser.add_argument(
         '--database', type=Path,
