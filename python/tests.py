@@ -894,6 +894,23 @@ class ExtensionTests(WorkspaceTestCase):
     def test_check(self):
         self.assertEqual(self.call('check')[0], 0)
 
+    def test_optional_extension_commit(self):
+        self.write([*self.row[:2], None])
+        with patch.object(extensions, 'git', return_value='b' * 40 + '\tHEAD') as git:
+            self.assertEqual(self.call('check')[0], 0)
+            git.assert_not_called()
+            with patch.object(extensions, 'install') as install:
+                self.assertEqual(self.call('add')[0], 0)
+                self.assertEqual(install.call_args.args[0].commit, 'b' * 40)
+            git.assert_called_once_with(self.root, 'ls-remote', '--exit-code', '--', self.row[1], 'HEAD')
+        self.assertEqual(extensions.load_manifest(self.xlsx)['Example'].commit, '')
+
+    def test_unresolved_extension_head(self):
+        self.write([*self.row[:2], None])
+        with patch.object(extensions, 'git', return_value=''), patch.object(extensions, 'install') as install:
+            self.assertEqual(self.call('update')[0], 1)
+            install.assert_not_called()
+
     def test_header_order(self):
         self.write(self.row[::-1], header=('Commit', 'Link', 'Name'))
         self.assertEqual(self.call('check')[0], 0)
