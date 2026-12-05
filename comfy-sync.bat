@@ -12,6 +12,7 @@ goto invalid
 
 :dispatch
 set "python=%~dp0..\comfy-venv\Scripts\python.exe"
+set "PIP_CACHE_DIR=%~dp0..\comfy-cache\pip"
 rem Setup alone can bootstrap a missing managed virtual environment.
 if "%command%"=="setup" if not exist "%python%" set "python=python"
 

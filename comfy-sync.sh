@@ -26,6 +26,7 @@ esac
 # Resolve the actual script location, including invocation through a symlink.
 script_dir="$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")"
 python="$script_dir/../comfy-venv/bin/python"
+export PIP_CACHE_DIR="$script_dir/../comfy-cache/pip"
 
 # Setup alone can bootstrap a missing managed virtual environment.
 if [[ "$command" == setup && ! -x "$python" ]]; then

@@ -157,6 +157,7 @@ def verify_environment(tv: str, required: str) -> None:
 def main() -> int:
     """Attempt independent setup phases and report failures and prerequisites."""
     argparse.ArgumentParser(description=__doc__).parse_args()
+    os.environ["PIP_CACHE_DIR"] = str(PARENT / "comfy-cache/pip")
     report = PhaseReport("setup")
     db = report.attempt("Locate database", database)
 

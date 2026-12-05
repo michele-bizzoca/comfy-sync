@@ -49,6 +49,7 @@ def update_extensions() -> None:
 def main() -> int:
     """Attempt all independent update phases and summarize remaining work."""
     argparse.ArgumentParser(description=__doc__).parse_args()
+    os.environ["PIP_CACHE_DIR"] = str(PARENT / "comfy-cache/pip")
     report = PhaseReport("update")
     db = report.attempt("Locate database", database)
     report.attempt("Extension sync", update_extensions, ("Locate database",))

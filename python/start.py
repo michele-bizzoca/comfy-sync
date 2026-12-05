@@ -49,6 +49,7 @@ def main() -> None:
         parser.print_help()
         return
     env = envfile(database() / "token-db.env")
+    env["PIP_CACHE_DIR"] = str(WORKSPACE / "comfy-cache/pip")
     # Bind to all interfaces and load the custom-node path configuration.
     args = [
         str(PYTHON),

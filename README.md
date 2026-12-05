@@ -65,6 +65,8 @@ workspace/
     version-db.env
     token-db.env
   comfy-venv/
+  comfy-cache/
+    pip/
   comfy-ui/
     user/default/comfy.settings.json
     comfy-extension-paths.yaml
@@ -75,6 +77,8 @@ workspace/
 ```
 
 The managed virtual environment is the sibling directory `comfy-venv/`. Setup creates it at that location; existing `comfy-ui/.venv/` environments are not migrated automatically.
+
+Pip uses `comfy-cache/pip/` for its download cache, independently of the virtual environment. The cache is created by pip as needed; existing caches are not migrated. Keep this directory writable by the user running ComfySync.
 
 Exactly one sibling directory matching `comfy-db*` is required for automatic discovery. Explicit database paths override catalog discovery in the Python managers, but model authentication may still require the sibling token database. Use dedicated managed directories: update and remove can delete unlisted entries. Do not store unrelated files there.
 

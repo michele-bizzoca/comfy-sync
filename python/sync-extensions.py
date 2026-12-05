@@ -162,7 +162,8 @@ def install_requirements(ext, root, python):
     if requirements.is_file():
         print(f'REQUIREMENTS {ext.name}', flush=True)
         subprocess.run([str(python), '-m', 'pip', 'install', '-r', str(requirements)],
-                       cwd=requirements.parent, check=True)
+                       cwd=requirements.parent, check=True,
+                       env=dict(os.environ, PIP_CACHE_DIR=str(Path(__file__).resolve().parents[2] / "comfy-cache/pip")))
 
 def record(args):
     """Capture standalone repositories into a staged XLSX catalog."""
