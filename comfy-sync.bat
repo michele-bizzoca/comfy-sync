@@ -8,7 +8,7 @@ if "%command%"=="--help" goto help
 if "%command%"=="-h" goto help
 
 rem Restrict dispatch to known entry points.
-for %%C in (setup update record start sync-models sync-extensions sync-versions sync-config sync-tokens) do if "%command%"=="%%C" goto dispatch
+for %%C in (setup update record compile start sync-models sync-extensions sync-versions sync-config sync-tokens) do if "%command%"=="%%C" goto dispatch
 goto invalid
 
 :dispatch
@@ -34,5 +34,5 @@ exit /b 2
 
 :usage
 echo Usage: comfy-sync.bat COMMAND [ARGUMENTS...]
-echo Commands: setup update record start sync-models sync-extensions sync-versions sync-config sync-tokens
+echo Commands: setup update record compile start sync-models sync-extensions sync-versions sync-config sync-tokens
 exit /b 0
