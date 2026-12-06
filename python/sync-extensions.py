@@ -94,16 +94,17 @@ def load_manifest(path):
 def git(path, *args):
     """Run Git without interactive prompts, repository hooks or local file transport."""
     env = dict(os.environ, GIT_TERMINAL_PROMPT='0')
+    nul = '-z' in args
     completed = subprocess.run(
         ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.file.allow=never',
          '-C', str(path), *args],
-        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=not nul,
     )
     if completed.returncode:
         raise RuntimeError(
             f'git {args[0]} failed for {path.name} (exit {completed.returncode})'
         )
-    return completed.stdout.strip()
+    return os.fsdecode(completed.stdout) if nul else completed.stdout.strip()
 
 def resolve_commit(ext, root):
     """Resolve an unpinned extension to the remote default branch HEAD."""
@@ -120,12 +121,52 @@ def repository(path):
     """Recognize standalone repositories with a real .git directory."""
     return (path / '.git').is_dir() and not (path / '.git').is_symlink()
 
-def clean(path):
-    """Reject destructive operations on repositories containing local or ignored files."""
+def ignored_paths(path):
+    """List ignored, untracked paths losslessly, without following symlinks."""
+    return [
+        name for name in git(path, 'ls-files', '--others', '--ignored',
+                             '--exclude-standard', '-z').split('\0') if name
+    ]
+
+
+def clean(path, *, allow_ignored=False):
+    """Reject real local changes; removal additionally protects ignored data."""
     if not repository(path):
         raise ValueError(f'not a standalone Git repository: {path.name}')
-    if git(path, 'status', '--porcelain', '--untracked-files=all', '--ignored'):
-        raise ValueError(f'local changes or ignored files in {path.name}; refusing replacement/removal')
+    changes = git(path, 'status', '--porcelain', '--untracked-files=all')
+    if changes:
+        raise ValueError(f'local changes in {path.name}; refusing replacement/removal: '
+                         + '; '.join(changes.splitlines()[:5]))
+    if not allow_ignored and ignored_paths(path):
+        raise ValueError(f'ignored local files in {path.name}; refusing removal to preserve data')
+
+
+def preserve_ignored(source, stage):
+    """Copy ignored files into a staged checkout without overwriting new content."""
+    names = ignored_paths(source)
+    for name in names:
+        relative = Path(name)
+        if (relative.is_absolute() or not relative.parts
+                or any(part in ('..', '.') or part.casefold() == '.git'
+                       for part in relative.parts)):
+            raise ValueError(f'unsafe ignored path in {source.name}: {name!r}')
+        original, destination = source / relative, stage / relative
+        # A symlink in a parent directory could escape either checkout.
+        for parent in relative.parents:
+            if parent == Path('.'):
+                continue
+            if (source / parent).is_symlink() or (stage / parent).is_symlink():
+                raise ValueError(f'ignored path conflicts with symlink in {source.name}: {name!r}')
+            if (stage / parent).exists() and not (stage / parent).is_dir():
+                raise ValueError(f'ignored path conflicts with new checkout in {source.name}: {name!r}')
+        if destination.exists() or destination.is_symlink():
+            raise ValueError(f'ignored path conflicts with new checkout in {source.name}: {name!r}')
+        if not original.is_symlink() and not original.is_file():
+            raise ValueError(f'unsupported ignored entry in {source.name}: {name!r}')
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(original, destination, follow_symlinks=False)
+    if names:
+        print(f'PRESERVED {len(names)} ignored files in {source.name}', flush=True)
 
 def origin(url):
     """Normalize trailing slashes and the conventional .git suffix for URL comparison."""
@@ -141,7 +182,7 @@ def problem(ext, path):
         return 'origin mismatch'
     if git(path, 'rev-parse', 'HEAD') != ext.commit:
         return 'commit mismatch'
-    # Verification ignores ignored files; destructive operations use stricter clean().
+    # Ignored files do not count as local modifications.
     if git(path, 'status', '--porcelain', '--untracked-files=all'):
         return 'local changes'
     return None
@@ -159,7 +200,10 @@ def install(ext, root):
         # Keep the old checkout until the replacement has been fetched and verified.
         backup = Path(tmp) / 'backup'
         if target.exists():
-            clean(target)
+            clean(target, allow_ignored=True)
+            preserve_ignored(target, stage)
+            # Do not publish a staged checkout if real local changes appeared.
+            clean(target, allow_ignored=True)
             target.rename(backup)
         try:
             stage.rename(target)
@@ -336,11 +380,14 @@ def apply_plan(plan, root, python, best_effort=False):
             return False
 
     # Check every affected existing entry before the first destructive operation.
-    for name in [
+    replacements = {
         extension.name for extension, _ in plan.installs
         if extension.name in plan.entries
-    ] + plan.deletes:
-        if not attempt(f'preflight {name}', lambda: clean(plan.entries[name])):
+    }
+    for name in sorted(replacements) + plan.deletes:
+        if not attempt(f'preflight {name}', lambda: clean(
+            plan.entries[name], allow_ignored=name in replacements
+        )):
             blocked.add(name)
     completed = []
 

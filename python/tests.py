@@ -11,6 +11,7 @@ import importlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -1059,6 +1060,70 @@ class ExtensionTests(WorkspaceTestCase):
         with patch.object(extensions, 'git', side_effect=[' M file']):
             with self.assertRaises(ValueError):
                 extensions.clean(target)
+
+    def local_repo(self, path):
+        path.mkdir()
+        subprocess.run(['git', 'init', '-q', str(path)], check=True)
+        (path / '.gitignore').write_text('__pycache__/\nlocal.json\n')
+        (path / 'node.py').write_text('original')
+        subprocess.run(['git', '-C', str(path), 'add', '.'], check=True)
+        subprocess.run(['git', '-C', str(path), '-c', 'user.name=Test',
+                        '-c', 'user.email=test@example.org', 'commit', '-qm', 'initial'],
+                       check=True)
+        return path
+
+    def test_ignored_files_do_not_block_replacement(self):
+        target = self.local_repo(self.root / 'Example')
+        cache = target / '__pycache__'
+        cache.mkdir()
+        (cache / 'node.pyc').write_bytes(b'cache')
+        (target / 'local.json').write_text('settings')
+        extensions.clean(target, allow_ignored=True)
+        with self.assertRaisesRegex(ValueError, 'ignored local files'):
+            extensions.clean(target)
+        stage = self.local_repo(self.base / 'stage')
+        extensions.preserve_ignored(target, stage)
+        self.assertEqual((stage / 'local.json').read_text(), 'settings')
+        self.assertEqual((stage / '__pycache__/node.pyc').read_bytes(), b'cache')
+        extensions.clean(stage, allow_ignored=True)
+        (target / 'node.py').write_text('changed')
+        with self.assertRaisesRegex(ValueError, 'local changes'):
+            extensions.clean(target, allow_ignored=True)
+
+    def test_ignored_file_collision_preserves_original(self):
+        target = self.local_repo(self.root / 'Example')
+        (target / 'local.json').write_text('local settings')
+        stage = self.local_repo(self.base / 'stage')
+        (stage / 'local.json').write_text('upstream settings')
+        with self.assertRaisesRegex(ValueError, 'conflicts with new checkout'):
+            extensions.preserve_ignored(target, stage)
+        self.assertEqual((target / 'local.json').read_text(), 'local settings')
+        self.assertEqual((stage / 'local.json').read_text(), 'upstream settings')
+
+    def test_update_replaces_repo_with_ignored_files(self):
+        target = self.local_repo(self.root / 'Example')
+        (target / 'local.json').write_text('settings')
+        actual_git = extensions.git
+
+        def fake_git(path, *args):
+            if args[0] == 'clone':
+                self.local_repo(Path(args[-1]))
+                return ''
+            if args[0] in ('fetch', 'checkout'):
+                return ''
+            if args[0] == 'rev-parse':
+                return self.row[2]
+            if args[:2] == ('remote', 'get-url'):
+                return self.row[1]
+            return actual_git(path, *args)
+
+        with patch.object(extensions, 'git', side_effect=fake_git), patch.object(
+            extensions, 'problem', return_value='commit mismatch'
+        ):
+            code, output = self.call('update')
+        self.assertEqual(code, 0, output)
+        self.assertEqual((target / 'local.json').read_text(), 'settings')
+        self.assertIn('PRESERVED 1 ignored files', output)
 
     def test_origin_normalization(self):
         self.assertEqual(extensions.origin(self.row[1]), extensions.origin(self.row[1][:-4]))
