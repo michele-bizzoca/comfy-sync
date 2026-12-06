@@ -21,7 +21,7 @@ from contextlib import closing
 from email.message import Message
 from urllib.parse import unquote
 from catalog_compile import compile_catalog
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from urllib.parse import urljoin, urlsplit
 from xml.etree.ElementTree import ParseError
@@ -563,6 +563,7 @@ class ModelPlan:
     downloads: list[tuple[Model, str]]
     deletions: list[PurePosixPath]
     matches: int
+    errors: list[str] = field(default_factory=list)
 
 
 def preflight_downloads(downloads):
@@ -631,22 +632,30 @@ def verify_models(root, models, files, dry_run):
 
 def plan_changes(args, models, files):
     """Determine downloads and extras without modifying the filesystem."""
-    downloads, deletions = [], []
-    matches = sum(not problem(model, files.get(rel), False) for rel, model in models.items())
+    downloads, deletions, errors = [], [], []
+    matches = 0
     for rel, model in sorted(models.items()):
-        if args.command in ('update', 'add'):
+        try:
             reason = problem(model, files.get(rel), False)
-            if reason:
+            if not reason:
+                matches += 1
+            elif args.command in ('update', 'add'):
                 if model.url == '?':
-                    raise ValueError(f'{rel}: {reason}; missing download link (Link = ?)')
+                    raise ValueError(f'{reason}; missing download link (Link = ?)')
                 downloads.append((model, reason))
+        except (OSError, ValueError, RuntimeError) as error:
+            if args.command != 'update':
+                if isinstance(error, ValueError):
+                    raise ValueError(f'{rel}: {error}') from None
+                raise
+            errors.append(f'{rel}: {error}')
     if args.command in ('update', 'remove'):
         # Preserve resume files for downloads included in this plan.
         keep = {p for model, _ in downloads for p in partial_paths(model.path)}
         deletions = sorted(set(files) - set(models) - keep)
     # Schedule smaller models first, with deterministic path ordering for ties.
     downloads.sort(key=lambda item: (item[0].size, item[0].path))
-    return ModelPlan(downloads, deletions, matches)
+    return ModelPlan(downloads, deletions, matches, errors)
 
 
 def show_plan(args, root, plan):
@@ -906,13 +915,52 @@ def run(args):
 
     plan = plan_changes(args, models, files)
     show_plan(args, root, plan)
+    for error in plan.errors:
+        print(f'Error: {error}', file=sys.stderr, flush=True)
     if args.dry_run:
-        return 0
-    preflight_downloads(plan.downloads)
-    # Free space by deleting extras before starting downloads.
-    for rel in plan.deletions:
-        files[rel].unlink()
-    return run_downloads(args, root, plan)
+        return int(bool(plan.errors))
+    if args.command != 'update':
+        preflight_downloads(plan.downloads)
+        for rel in plan.deletions:
+            files[rel].unlink()
+        return run_downloads(args, root, plan)
+
+    # Isolate preflight failures so unrelated downloads can still proceed.
+    ready = []
+    for item in plan.downloads:
+        model, _ = item
+        try:
+            preflight_downloads([item])
+        except (OSError, ValueError, RuntimeError) as error:
+            message = f'{model.path}: {error}'
+            plan.errors.append(message)
+            print(f'Error: {message}', file=sys.stderr, flush=True)
+        else:
+            ready.append(item)
+    plan.downloads = ready
+
+    # Keep the existing safety guarantee: an incomplete download plan does not
+    # authorize deleting extras. Independent, valid downloads can still run.
+    deleted = []
+    if plan.errors:
+        if plan.deletions:
+            print(f'SKIPPED {len(plan.deletions)} deletions: incomplete download plan',
+                  file=sys.stderr, flush=True)
+    else:
+        for rel in plan.deletions:
+            try:
+                files[rel].unlink()
+            except OSError as error:
+                message = f'delete {rel}: {error}'
+                plan.errors.append(message)
+                print(f'Error: {message}', file=sys.stderr, flush=True)
+            else:
+                deleted.append(rel)
+    plan.deletions = deleted
+    status = run_downloads(args, root, plan)
+    if plan.errors:
+        print(f'{len(plan.errors)} planning, preflight or deletion errors', flush=True)
+    return int(bool(status or plan.errors))
 
 
 def discover_db(script_dir):

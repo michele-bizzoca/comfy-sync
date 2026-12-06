@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from catalog_compile import compile_catalog
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -43,6 +43,7 @@ class SyncPlan:
     matches: int
     additions: int
     replacements: int
+    errors: list[str] = field(default_factory=list)
 
 
 def load_manifest(path):
@@ -253,13 +254,19 @@ def make_plan(root, catalog, command):
     """Compare disk state with the catalog and select operations for the requested mode."""
     entries = scan_entries(root, catalog)
     # Resolve floating revisions before any mutation; remove only needs names.
-    changes = []
+    changes, errors = [], []
     for extension in catalog.values():
-        if command == 'remove' and not extension.commit:
-            reason = None if extension.name in entries else 'missing'
-        else:
-            extension = resolve_commit(extension, root)
-            reason = problem(extension, root / extension.name)
+        try:
+            if command == 'remove' and not extension.commit:
+                reason = None if extension.name in entries else 'missing'
+            else:
+                extension = resolve_commit(extension, root)
+                reason = problem(extension, root / extension.name)
+        except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+            if command != 'update':
+                raise
+            errors.append(f'{extension.name}: {error}')
+            continue
         if reason:
             changes.append((extension, reason))
     extras = sorted(set(entries) - set(catalog))
@@ -273,7 +280,8 @@ def make_plan(root, catalog, command):
         extras=extras,
         installs=installs,
         deletes=deletes,
-        matches=len(catalog) - len(changes),
+        matches=len(catalog) - len(changes) - len(errors),
+        errors=errors,
         additions=additions,
         replacements=len(installs) - additions,
     )
@@ -308,39 +316,70 @@ def show_plan(plan, command, root, dry_run):
         print(f'DELETE {name}')
 
 
-def apply_plan(plan, root, python):
-    """Preflight every affected repository, then delete, install and pip."""
+def apply_plan(plan, root, python, best_effort=False):
+    """Preflight affected repositories, then delete, install and pip."""
+    errors = list(plan.errors)
+    blocked = set()
+
+    def attempt(label, action):
+        try:
+            action()
+            return True
+        except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+            if not best_effort:
+                raise
+            detail = (f'exit code {error.returncode}'
+                      if isinstance(error, subprocess.CalledProcessError) else str(error))
+            message = f'{label}: {detail}'
+            errors.append(message)
+            print(f'Error: {message}', file=sys.stderr, flush=True)
+            return False
+
     # Check every affected existing entry before the first destructive operation.
     for name in [
         extension.name for extension, _ in plan.installs
         if extension.name in plan.entries
     ] + plan.deletes:
-        clean(plan.entries[name])
+        if not attempt(f'preflight {name}', lambda: clean(plan.entries[name])):
+            blocked.add(name)
+    completed = []
 
     deleted = installed = replaced = requirements_done = requirements_skipped = 0
     try:
         # Keep the existing eager-delete ordering to free storage.
         for name in plan.deletes:
-            clean(plan.entries[name])
-            shutil.rmtree(plan.entries[name])
+            if name in blocked:
+                continue
+            def delete():
+                clean(plan.entries[name])
+                shutil.rmtree(plan.entries[name])
+            if not attempt(f'delete {name}', delete):
+                continue
             deleted += 1
             print(f'DELETED {name}', flush=True)
 
         for extension, reason in plan.installs:
-            install(extension, root)
+            if extension.name in blocked or not attempt(
+                f'install {extension.name}', lambda: install(extension, root)
+            ):
+                continue
+            completed.append(extension)
             if reason == 'missing':
                 installed += 1
             else:
                 replaced += 1
             print(f'COMPLETE {extension.name}', flush=True)
 
-        # Install dependencies only after all planned checkouts have succeeded.
-        for extension, _ in plan.installs:
-            if (root / extension.name / 'requirements.txt').is_file():
-                install_requirements(extension, root, python)
-                requirements_done += 1
-            else:
-                requirements_skipped += 1
+        # Never install dependencies for a failed checkout; continue with successful ones.
+        for extension in completed:
+            def requirements():
+                nonlocal requirements_done, requirements_skipped
+                if (root / extension.name / 'requirements.txt').is_file():
+                    install_requirements(extension, root, python)
+                    requirements_done += 1
+                else:
+                    requirements_skipped += 1
+            attempt(f'requirements {extension.name}', requirements)
     finally:
         # Report completed and pending work even when execution fails partway through.
         print(
@@ -354,6 +393,9 @@ def apply_plan(plan, root, python):
             f'requirements checks pending',
             flush=True,
         )
+    if best_effort:
+        print(f'{len(errors)} errors', flush=True)
+    return int(bool(errors))
 
 
 def compile_extension(url):
@@ -388,9 +430,11 @@ def run(args):
         return show_verify(plan, catalog, args.dry_run)
 
     show_plan(plan, args.command, root, args.dry_run)
+    for error in plan.errors:
+        print(f'Error: {error}', file=sys.stderr, flush=True)
     if not args.dry_run:
-        apply_plan(plan, root, args.python)
-    return 0
+        return apply_plan(plan, root, args.python, best_effort=args.command == 'update')
+    return int(bool(plan.errors))
 
 
 def resolve_defaults(args):

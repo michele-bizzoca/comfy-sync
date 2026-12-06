@@ -336,6 +336,40 @@ class ModelTests(WorkspaceTestCase):
             self.assertEqual(self.call('update')[0], 0)
             download.assert_not_called()
 
+    def test_update_continues_after_missing_link(self):
+        missing = self.row.copy()
+        missing[6] = '?'
+        other = self.row.copy()
+        other[0], other[2] = 'Other', 'other.bin'
+        self.write(missing, other)
+        with patch.object(models, 'download', side_effect=self.fake_download):
+            code, output = self.call('update')
+        self.assertEqual(code, 1, output)
+        self.assertTrue((self.target.parent / 'other.bin').is_file())
+        self.assertFalse(self.target.exists())
+        self.assertTrue(self.extra.exists())
+        self.assertIn('missing download link', output)
+
+    def test_update_continues_after_failed_deletion(self):
+        second = self.root / 'second.bin'
+        second.touch()
+        original = Path.unlink
+
+        def unlink(path, *args, **kwargs):
+            if path == self.extra:
+                raise PermissionError('refused')
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, 'unlink', unlink), patch.object(
+            models, 'download', side_effect=self.fake_download
+        ):
+            code, output = self.call('update')
+        self.assertEqual(code, 1, output)
+        self.assertTrue(self.extra.exists())
+        self.assertFalse(second.exists())
+        self.assertTrue(self.target.exists())
+        self.assertIn('delete extra.bin', output)
+
     def test_unknown_link_disabled(self):
         row = self.row.copy()
         row[6] = '?'
@@ -980,6 +1014,37 @@ class ExtensionTests(WorkspaceTestCase):
         self.assertEqual(code, 1, output)
         self.assertFalse(extra.exists())
         self.assertIn("installations pending", output)
+
+    def test_update_continues_after_extension_errors(self):
+        self.write([*self.row[:2], None], ['Broken', *self.row[1:]],
+                   ['Good', *self.row[1:]], ['Last', *self.row[1:]])
+        extra = self.root / 'unsafe'
+        extra.mkdir()
+        (extra / 'data').touch()
+        installed, requirements = [], []
+
+        def install(extension, root):
+            if extension.name == 'Broken':
+                raise RuntimeError('clone failed')
+            installed.append(extension.name)
+            target = root / extension.name
+            target.mkdir()
+            (target / 'requirements.txt').touch()
+
+        def pip(extension, root, python):
+            requirements.append(extension.name)
+            if extension.name == 'Good':
+                raise RuntimeError('pip failed')
+
+        with patch.object(extensions, 'git', return_value=''), patch.object(
+            extensions, 'install', side_effect=install
+        ), patch.object(extensions, 'install_requirements', side_effect=pip):
+            code, output = self.call('update')
+        self.assertEqual(code, 1, output)
+        self.assertEqual(installed, ['Good', 'Last'])
+        self.assertEqual(requirements, ['Good', 'Last'])
+        self.assertTrue((extra / 'data').exists())
+        self.assertIn('4 errors', output)
 
     def test_builtin_preserved(self):
         builtin = self.root / 'websocket_image_save.py'
