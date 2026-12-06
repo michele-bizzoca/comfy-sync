@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate, verify and record ComfyUI runtime version pins."""
+"""Validate, update, verify and record ComfyUI runtime version pins."""
 
 import argparse
 import os
@@ -7,14 +7,8 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-
-# Resolve workspace paths independently of the current working directory.
-SELF = Path(__file__).resolve().parent
-PARENT = SELF.parent.parent
-COMFY = PARENT / "comfy-ui"
-PY = PARENT / "comfy-venv/bin/python"
-URL = "https://github.com/Comfy-Org/ComfyUI.git"
-
+from lifecycle_report import PhaseReport
+from runtime_install import COMFY, PARENT, PY, URL, update_runtime
 
 def database() -> Path:
     """Locate the unique sibling database directory."""
@@ -90,9 +84,9 @@ def installed_versions() -> tuple[str, str, str]:
     return comfy_version, python_version, torch_version
 
 def main(argv=None):
-    """Expose version operations without automatically upgrading the runtime."""
+    """Expose the version operations as explicit CLI modes."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("check", "verify", "record"))
+    parser.add_argument("command", choices=("check", "verify", "update", "record"))
     parser.add_argument("--database", type=Path, help="database file (default: version-db.env in the unique sibling comfy-db* directory)")
     parser.add_argument("--dry-run", action="store_true", help="skip the operation without reading or writing the database")
     args = parser.parse_args(argv)
@@ -102,6 +96,10 @@ def main(argv=None):
     if args.command == "check":
         # Machine-readable pins for setup, which may run before the managed venv exists.
         print(*versions(path), sep="\n")
+    elif args.command == "update":
+        report = PhaseReport("sync-versions update")
+        update_runtime(report, lambda: versions(path))
+        return report.finish()
     elif args.command == "verify":
         verify_versions(path)
     else:

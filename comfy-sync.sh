@@ -33,8 +33,8 @@ script_dir="$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")"
 python="$script_dir/../comfy-venv/bin/python"
 export PIP_CACHE_DIR="$script_dir/../comfy-cache/pip"
 
-# Setup alone can bootstrap a missing managed virtual environment.
-if [[ "$command" == setup && ! -x "$python" ]]; then
+# Run version operations outside the managed environment they may replace.
+if [[ "$command" == sync-versions || ( "$command" == setup && ! -x "$python" ) ]]; then
     python=python3
 fi
 

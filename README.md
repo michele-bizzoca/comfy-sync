@@ -243,7 +243,7 @@ The model parser accepts arbitrary valid environment variable names, blank lines
 
 ## Command reference
 
-Use `./comfy-sync.sh COMMAND [ARGUMENTS...]` (or `comfy-sync.bat COMMAND [ARGUMENTS...]` on Windows, subject to the platform limitations above). The dispatcher uses the managed interpreter, except that setup falls back to system Python if the venv is absent. Every synchronizer requires an explicit mode; there is no default mode. `--help` displays usage. Direct Python invocation is also available.
+Use `./comfy-sync.sh COMMAND [ARGUMENTS...]` (or `comfy-sync.bat COMMAND [ARGUMENTS...]` on Windows, subject to the platform limitations above). The dispatcher uses the managed interpreter, except that sync-versions uses system Python and setup falls back to it if the venv is absent. Every synchronizer requires an explicit mode; there is no default mode. `--help` displays usage. Direct Python invocation is also available.
 
 ### Models and extensions
 
@@ -298,6 +298,7 @@ Model compilation streams the entire binary response to compute the byte size an
 ```sh
 ./comfy-sync.sh sync-versions check
 ./comfy-sync.sh sync-versions verify
+./comfy-sync.sh sync-versions update
 ./comfy-sync.sh sync-versions record
 ./comfy-sync.sh sync-config update
 ./comfy-sync.sh sync-config record
@@ -308,14 +309,17 @@ Model compilation streams the entire binary response to compute the byte size an
 | --- | --- |
 | versions check | Validate the version file and print the three pins, one per line. |
 | versions verify | Compare the installed HEAD and runtime versions with the pins. |
+| versions update | Apply the pinned ComfyUI, Python and CUDA PyTorch versions, install runtime dependencies, and check package and CUDA health. |
 | versions record | Write the installed release and runtime versions to the database. |
 | config update | Copy the database settings into the default user profile. |
 | config record | Copy the installed settings into the database. |
 | tokens check | Validate literal assignments and report their count without printing secrets. |
 
-All three accept `--database PATH` (the file itself, not a directory) and `--dry-run`. Versions and tokens dry-runs are no-ops; configuration dry-run reports the copy direction without writing. Token check requires a readable UTF-8 .env file and does not authenticate against any remote service. It uses the same literal parser as model downloads; Start uses Bash sourcing instead. Configuration is copied as-is, not validated as JSON. Versions has no update mode: Setup owns runtime installation.
+All three accept `--database PATH` (the file itself, not a directory) and `--dry-run`. Versions and tokens dry-runs are no-ops; configuration dry-run reports the copy direction without writing. Token check requires a readable UTF-8 .env file and does not authenticate against any remote service. It uses the same literal parser as model downloads; Start uses Bash sourcing instead. Configuration is copied as-is, not validated as JSON.
 
 ## Lifecycle commands
+
+Stop ComfyUI before running `sync-versions update`. The command runs the same runtime installer as Setup and skips model, extension and configuration synchronization. It reuses a matching Python environment and compatible Torch packages. When the Python version changes, it keeps the old venv in a sibling backup directory. The new venv contains the core runtime dependencies. Extensions that require additional Python packages may need their requirements installed separately.
 
 ### setup
 
