@@ -462,10 +462,16 @@ def compile_extension(url):
 def run(args):
     """Dispatch catalog validation, recording, verification or synchronization."""
     if args.command == 'compile':
-        return compile_catalog(args, FIELDS, compile_extension, load_manifest)
+        compile_catalog(args, FIELDS, compile_extension, load_manifest)
+        return 0
     if args.command == 'record':
         return record(args)
 
+    if args.command == 'update':
+        candidates = compile_catalog(args, FIELDS, compile_extension, load_manifest)
+        if candidates and args.dry_run:
+            print('Update plan deferred until link-only rows are compiled.')
+            return 0
     catalog = load_manifest(args.database.resolve(strict=True))
     if args.command == 'check':
         print(f'XLSX valid: {len(catalog)} extensions')

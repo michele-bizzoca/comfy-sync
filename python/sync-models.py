@@ -890,7 +890,8 @@ def run(args):
     if args.database.suffix.lower() != '.xlsx':
         raise ValueError('manifest must have the .xlsx extension')
     if args.command == 'compile':
-        return compile_catalog(args, FIELDS, compile_model, load_manifest)
+        compile_catalog(args, FIELDS, compile_model, load_manifest)
+        return 0
     if args.command == 'record':
         return record(args)
     manifest = args.database.resolve(strict=True)
@@ -905,6 +906,11 @@ def run(args):
         raise ValueError('refusing root, home or current working directory as models root')
     if manifest.is_relative_to(root):
         raise ValueError('XLSX must be outside the models directory')
+    if args.command == 'update':
+        candidates = compile_catalog(args, FIELDS, compile_model, load_manifest)
+        if candidates and args.dry_run:
+            print('Update plan deferred until link-only rows are compiled.')
+            return 0
     catalog = load_manifest(manifest)
     # Disabled rows are excluded from the desired mirror but still reserve catalog paths.
     models = {rel: model for rel, model in catalog.items() if model.enabled}

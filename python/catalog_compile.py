@@ -49,9 +49,10 @@ def compile_catalog(args, fields, complete, validate):
                 workbook.save(staged)
                 validate(staged)
                 os.replace(staged, destination)
-        elif not count:
+        elif not count and args.command == 'compile':
             validate(destination)
-        print(f'{count} link-only rows' + (' (dry run)' if args.dry_run else ' completed'))
-        return 0
+        if count or args.command == 'compile':
+            print(f'{count} link-only rows' + (' (dry run)' if args.dry_run else ' completed'))
+        return count
     finally:
         workbook.close()
