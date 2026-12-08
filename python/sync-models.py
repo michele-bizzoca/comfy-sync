@@ -556,7 +556,7 @@ def record(args):
     return 0
 
 
-@dataclass(frozen=True)
+@dataclass
 class ModelPlan:
     """Selected downloads, extra files to delete and existing size matches."""
 
