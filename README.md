@@ -165,7 +165,7 @@ stat -c %s example.safetensors
 sha256sum example.safetensors
 ```
 
-A disabled model is outside the desired mirror: update/remove may delete its local file; verify reports it as extra. Add does not delete it. Link = ? is valid for catalog validation and for an already present file of the expected size. If an enabled file needs downloading (missing or wrong size), update/add fail before mutation, including dry-run. Verify checks SHA-256 independently of Link.
+A disabled model is outside the desired mirror: update/remove may delete its local file; verify reports it as extra. Add does not delete it. Link = ? is valid for catalog validation and for an already present file of the expected size. If an enabled file needs downloading (missing or wrong size), update/add fail before mutation, including dry-run. Verify checks SHA-256 independently of Link unless `--skip-sha` is specified.
 
 Downloads default to eight concurrent models and four connections per model, using 16 MiB ranged segments. Partial data and metadata can be retained after network failures; cross-run range reuse requires a strong ETag. Servers without range support fall back to a sequential transfer. Completed payloads are validated before publication. Download progress is reported on stderr with transferred MiB, average speed, and a percentage bar when HTTP Content-Length is available. Interactive terminals refresh in place; redirected logs receive periodic lines. Downloads accept direct files regardless of remote filename, or ZIP archives whose non-directory members are filtered by uncompressed size and checked by SHA-256. The first matching member is selected. Size and SHA-256 must match before atomic replacement at the catalog Folder/Filename destination. HTTPS redirects are checked and authorization is stripped across origins. Extras are deleted before downloads begin, after preflight validation. A subsequent download failure does not restore deleted files. Existing same-size files are not hashed by update/add; use verify to detect corruption.
 
@@ -270,7 +270,11 @@ python python/sync-extensions.py {update|add|remove|verify|check|record|compile}
 | --python PATH | Extensions only; sibling comfy-venv/bin/python for requirements installation. |
 | --parallel-downloads N | Models only; default 8 concurrent model downloads. |
 | --connections-per-download N | Models only; default 4 connections per model. |
+| --skip-sha | Model verify only; compare presence, size and extras without hashing local files. |
+| --only-models | Model verify only; restrict both the catalog and local file comparison to supported model extensions (case insensitive). |
 | --help | CLI usage |
+
+Model verify accepts `--skip-sha` and `--only-models` independently or together, including with `--dry-run`. Supported model extensions are `.safetensors`, `.ckpt`, `.pt`, `.pth`, `.bin`, `.gguf`, `.onnx`, `.pkl`, `.model`, `.tflite`, `.weights`, `.npz`, and `.sft` (the same list used by model compilation). Other file types are omitted from missing/invalid/extra counts with `--only-models`. Catalog schema validation and filesystem safety checks still apply; `--skip-sha` does not detect same-size corruption.
 
 Explicit paths are interpreted relative to the invoking working directory if not absolute. Automatic paths are relative to the script location. Catalog must be outside the managed directory for filesystem operations. Root, home and current working directory are refused as managed roots. Use the venv interpreter for normal operation.
 
@@ -280,6 +284,7 @@ Examples:
 python python/sync-models.py check
 python python/sync-models.py update --dry-run
 python python/sync-models.py verify
+python python/sync-models.py verify --skip-sha --only-models
 python python/sync-models.py record --database /tmp/model-db.xlsx
 python python/sync-extensions.py add --python ../comfy-venv/bin/python
 python python/sync-extensions.py verify --directory ../comfy-extensions
