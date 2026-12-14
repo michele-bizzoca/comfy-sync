@@ -28,6 +28,10 @@ from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile, ZipFile, is_zipfile
 
 FIELDS = ('Name', 'Version', 'Folder', 'Filename', 'Size', 'Hash', 'Link', 'Enable')
+MODEL_EXTENSIONS = frozenset({
+    '.safetensors', '.ckpt', '.pt', '.pth', '.bin', '.gguf', '.onnx',
+    '.pkl', '.model', '.tflite', '.weights', '.npz', '.sft',
+})
 # Stream in 1 MiB buffers; schedule independently resumable 16 MiB ranges.
 READ_IDLE_TIMEOUT = 30.0
 CHUNK = 1024 * 1024
@@ -598,8 +602,13 @@ def validate_disk_layout(catalog, enabled_models, files, directories):
             raise ValueError(f'file/directory conflict on disk: {relative}')
 
 
-def verify_models(root, models, files, dry_run):
-    """Read-only verification, including the no-hash dry-run mode."""
+def verify_models(root, models, files, dry_run, skip_sha=False, only_models=False):
+    """Read-only verification with optional extension filtering and hash skipping."""
+    if only_models:
+        models = {rel: model for rel, model in models.items()
+                  if rel.suffix.lower() in MODEL_EXTENSIONS}
+        files = {rel: path for rel, path in files.items()
+                 if rel.suffix.lower() in MODEL_EXTENSIONS}
     # Dry run lists the plan without reading or validating file contents.
     if dry_run:
         print(f'VERIFY (DRY RUN): {root}', flush=True)
@@ -618,7 +627,7 @@ def verify_models(root, models, files, dry_run):
     print(f'VERIFY: {root}', flush=True)
     invalid = 0
     for rel, model in sorted(models.items()):
-        reason = problem(model, files.get(rel), True)
+        reason = problem(model, files.get(rel), not skip_sha)
         if reason:
             print(f'INVALID  {rel} ({reason})', flush=True)
             invalid += 1
@@ -866,10 +875,7 @@ def compile_direct_model(url):
                 disposition['Content-Disposition'] = response.headers.get('content-disposition', '')
                 filename = disposition.get_filename() or unquote(urlsplit(str(response.url)).path.rsplit('/', 1)[-1])
                 relative_path('', filename)
-                if Path(filename).suffix.lower() not in (
-                    '.safetensors', '.ckpt', '.pt', '.pth', '.bin', '.gguf', '.onnx',
-                    '.pkl', '.model', '.tflite', '.weights', '.npz', '.sft'
-                ):
+                if Path(filename).suffix.lower() not in MODEL_EXTENSIONS:
                     raise DownloadError('cannot identify a supported model filename')
                 for data in response.iter_raw(CHUNK):
                     digest.update(data)
@@ -915,9 +921,19 @@ def run(args):
     # Disabled rows are excluded from the desired mirror but still reserve catalog paths.
     models = {rel: model for rel, model in catalog.items() if model.enabled}
     files, dirs = scan(root)
-    validate_disk_layout(catalog, models, files, dirs)
+    if args.command == 'verify' and args.only_models:
+        # Non-model entries are outside the comparison, but retain filesystem
+        # safety checks for model paths (including non-model parent-file conflicts).
+        model_catalog = {rel: model for rel, model in catalog.items()
+                         if rel.suffix.lower() in MODEL_EXTENSIONS}
+        validate_disk_layout(model_catalog,
+                             {rel: model for rel, model in models.items() if rel in model_catalog},
+                             files, dirs)
+    else:
+        validate_disk_layout(catalog, models, files, dirs)
     if args.command == 'verify':
-        return verify_models(root, models, files, args.dry_run)
+        return verify_models(root, models, files, args.dry_run,
+                             skip_sha=args.skip_sha, only_models=args.only_models)
 
     plan = plan_changes(args, models, files)
     show_plan(args, root, plan)
@@ -1020,9 +1036,15 @@ def main(argv=None):
         '--dry-run', action='store_true',
         help='print the plan without writes, downloads or hash checks; check --dry-run does nothing',
     )
+    parser.add_argument('--skip-sha', action='store_true',
+                        help='verify only: check presence and size without computing SHA-256')
+    parser.add_argument('--only-models', action='store_true',
+                        help='verify only: compare files with supported model extensions only')
     parser.add_argument('--parallel-downloads', type=int, default=8)
     parser.add_argument('--connections-per-download', type=int, default=4)
     args = parser.parse_args(argv)
+    if args.command != 'verify' and (args.skip_sha or args.only_models):
+        parser.error('--skip-sha and --only-models are only supported with verify')
     if min(args.parallel_downloads, args.connections_per_download) < 1:
         parser.error('download concurrency must be positive')
     if args.command == 'check' and args.dry_run:
