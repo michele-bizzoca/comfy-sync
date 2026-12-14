@@ -447,6 +447,74 @@ class ModelTests(WorkspaceTestCase):
         self.assertFalse(self.target.exists())
         self.assertTrue(self.extra.exists())
 
+    def test_verify_skip_sha(self):
+        self.target.write_bytes(b'evil')
+        self.extra.unlink()
+        with patch.object(models, 'sha256') as sha:
+            code, out = self.call('verify', '--skip-sha')
+            self.assertEqual(code, 0, out)
+            self.assertIn('1 valid', out)
+            self.target.write_bytes(b'shorter')
+            code, out = self.call('verify', '--skip-sha')
+            self.assertEqual(code, 1, out)
+            self.assertIn('size mismatch', out)
+            self.target.unlink()
+            self.extra.write_bytes(b'extra')
+            code, out = self.call('verify', '--skip-sha')
+            self.assertEqual(code, 1, out)
+            self.assertIn('(missing)', out)
+            self.assertIn('EXTRA    extra.bin', out)
+            sha.assert_not_called()
+
+    def test_verify_only_models(self):
+        self.target.write_bytes(self.data)
+        self.extra.unlink()
+        sidecar = self.row.copy()
+        sidecar[2] = 'metadata.json'
+        self.write(self.row, sidecar)
+        (self.root / 'notes.txt').write_text('notes')
+        (self.root / 'preview.png').write_bytes(b'preview')
+        code, out = self.call('verify', '--only-models')
+        self.assertEqual(code, 0, out)
+        self.assertIn('1 valid', out)
+        for name in ('metadata.json', 'notes.txt', 'preview.png'):
+            self.assertNotIn(name, out)
+        self.assertEqual(self.call('verify')[0], 1)
+        extra = self.root / 'extra.SAFETENSORS'
+        extra.write_bytes(b'extra')
+        code, out = self.call('verify', '--only-models')
+        self.assertEqual(code, 1, out)
+        self.assertIn('EXTRA    extra.SAFETENSORS', out)
+        self.target.write_bytes(b'evil')
+        code, out = self.call('verify', '--only-models')
+        self.assertEqual(code, 1, out)
+        self.assertIn('SHA-256 mismatch', out)
+
+    def test_verify_only_models_skip_sha_and_dry_run(self):
+        self.target.write_bytes(b'evil')
+        self.extra.unlink()
+        sidecar = self.row.copy()
+        sidecar[2] = 'metadata.json'
+        self.write(self.row, sidecar)
+        (self.root / 'notes.txt').write_text('notes')
+        with patch.object(models, 'sha256') as sha:
+            code, out = self.call('verify', '--only-models', '--skip-sha')
+            self.assertEqual(code, 0, out)
+            self.assertIn('1 valid', out)
+            code, out = self.call('verify', '--only-models', '--skip-sha', '--dry-run')
+            self.assertEqual(code, 0, out)
+            self.assertIn('1 files to verify', out)
+            self.assertNotIn('notes.txt', out)
+            self.assertNotIn('metadata.json', out)
+            sha.assert_not_called()
+
+    def test_verify_options_rejected_in_other_modes(self):
+        for option in ('--skip-sha', '--only-models'):
+            with self.subTest(option=option), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    self.call('add', option)
+                self.assertEqual(error.exception.code, 2)
+
     def test_verify_dry_run_missing(self):
         with patch.object(models, 'problem') as problem, patch.object(models, 'sha256') as sha:
             code, out = self.call('verify', '--dry-run')
