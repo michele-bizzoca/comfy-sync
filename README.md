@@ -2,7 +2,7 @@
 
 **Reproducible ComfyUI environments**
 
-A command-line toolkit for setting up, synchronizing, and recording a ComfyUI installation. Keep an inventory of your models, extensions, settings, variables and runtime versions, then rebuild your environment anytime and anywhere.
+A command-line toolkit for setting up, synchronizing, and recording a ComfyUI installation. Keep an inventory of your models, extensions, settings, variables and runtime versions, then build your environment anytime and anywhere.
 
 ## Installation
 
