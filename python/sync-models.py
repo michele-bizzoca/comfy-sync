@@ -9,6 +9,7 @@ import argparse
 import hashlib
 import importlib
 import json
+import math
 import os
 import re
 import shutil
@@ -29,6 +30,7 @@ from zipfile import BadZipFile, ZipFile, is_zipfile
 
 FIELDS = ('Name', 'Version', 'Folder', 'Filename', 'Size', 'Hash', 'Link', 'Enable')
 PROMPT_FIELDS = tuple(f'Prompt {i}' for i in range(1, 9))
+EXTRA_FIELDS = ('Strength',) + PROMPT_FIELDS
 MY_PROMPT_PATTERN = re.compile(r'my prompt(?: [1-9][0-9]*)?')
 MODEL_EXTENSIONS = frozenset({
     '.safetensors', '.ckpt', '.pt', '.pth', '.bin', '.gguf', '.onnx',
@@ -84,9 +86,9 @@ def load_manifest(path, allow_empty=False):
             header.pop()
         expected = {field.casefold() for field in FIELDS}
         if (len(header) != len(set(header)) or not expected <= set(header)
-                or any(f not in expected and f not in {p.casefold() for p in PROMPT_FIELDS}
+                or any(f not in expected and f not in {p.casefold() for p in EXTRA_FIELDS}
                        and not MY_PROMPT_PATTERN.fullmatch(f) for f in header)):
-            raise ValueError('XLSX requires: ' + ', '.join(FIELDS) + '; optional: ' + ', '.join(PROMPT_FIELDS) + ', My Prompt [number]')
+            raise ValueError('XLSX requires: ' + ', '.join(FIELDS) + '; optional: ' + ', '.join(EXTRA_FIELDS) + ', My Prompt [number]')
         for number, cells in enumerate(rows, start=2):
             values = ['' if cell.value is None else str(cell.value).strip() for cell in cells]
             if not any(values):
@@ -524,11 +526,13 @@ def record(args):
                     continue
                 row = dict(zip(header, values))
                 rel = relative_path(str(row['folder'] or '').strip(), str(row['filename']).strip())
-                existing[rel] = [row.get(field.casefold()) for field in FIELDS + PROMPT_FIELDS + my_prompt_fields]
+                existing[rel] = [row.get(field.casefold()) for field in FIELDS + EXTRA_FIELDS + my_prompt_fields]
         finally:
             workbook.close()
     files, _ = scan(root)
     rows = []
+    link_column = FIELDS.index('Link')
+    strength_column = len(FIELDS)
     for rel, path in sorted(files.items()):
         # Interrupted transfers are not installed models and must not enter the catalog.
         if rel.name.endswith(('.part', '.part.json', '.part.json.tmp')):
@@ -541,7 +545,10 @@ def record(args):
             row[FIELDS.index('Enable')] = 'X'
         else:
             row = ['?', '?', folder, rel.name, path.stat().st_size,
-                   sha256(path) if not args.dry_run else None, '?', 'X']
+                   sha256(path) if not args.dry_run else None, '?', 'X', None]
+        if (is_lora_folder(folder) and row[strength_column] in (None, '')
+                and token_key(row[link_column]) != 'TOKEN_CA'):
+            row[strength_column] = 1
         rows.append(row)
         print(f'RECORD {rel}')
     for rel in sorted(set(existing) - set(files)):
@@ -551,7 +558,7 @@ def record(args):
     workbook = Workbook()
     try:
         sheet = workbook.active
-        sheet.append(FIELDS + PROMPT_FIELDS + my_prompt_fields)
+        sheet.append(FIELDS + EXTRA_FIELDS + my_prompt_fields)
         for row in rows:
             sheet.append(row)
             # Preserve literal text even when a filename starts with "=".
@@ -799,8 +806,8 @@ CIVITAI_FOLDERS = {
 }
 
 
-def civitai_metadata(url):
-    """Resolve a direct Civitai download to its exact version and model metadata."""
+def fetch_civitai_version(url, *, include_model=False):
+    """Read the exact Civitai version selected by a direct download URL."""
     import httpx
     parsed = urlsplit(url)
     if token_key(url) != 'TOKEN_CA':
@@ -824,7 +831,7 @@ def civitai_metadata(url):
             if not isinstance(version, dict) or str(version.get('id')) != match[1]:
                 raise ValueError('invalid Civitai version metadata')
             model = version.get('model') or {}
-            if not model.get('name') or not model.get('type'):
+            if include_model and (not model.get('name') or not model.get('type')):
                 model_id = str(version.get('modelId', ''))
                 if not model_id.isdecimal():
                     raise ValueError('missing Civitai model ID')
@@ -834,6 +841,36 @@ def civitai_metadata(url):
                 model = response.json()
     except (httpx.HTTPError, ValueError):
         raise DownloadError('cannot retrieve Civitai model metadata') from None
+    return version, model
+
+
+def civitai_strength(version):
+    settings = version.get('settings')
+    strength = settings.get('strength') if isinstance(settings, dict) else None
+    if type(strength) in (int, float) and math.isfinite(strength):
+        return strength
+    return 1
+
+
+def is_lora_folder(folder):
+    return folder.split('/', 1)[0].casefold() == 'loras'
+
+
+def fill_strength(row):
+    if row.get('strength') not in (None, '') or not is_lora_folder(row['folder']):
+        return {}
+    if not row['filename'] or not row['link']:
+        return {}
+    result = fetch_civitai_version(row['link'])
+    return {'strength': civitai_strength(result[0]) if result is not None else 1}
+
+
+def civitai_metadata(url):
+    """Enrich compiled model metadata with the exact Civitai version."""
+    result = fetch_civitai_version(url, include_model=True)
+    if result is None:
+        return None
+    version, model = result
     folder = CIVITAI_FOLDERS.get(str(model.get('type', '')).casefold())
     if folder is None:
         raise ValueError(f'unsupported Civitai model type: {model.get("type")}')
@@ -850,7 +887,8 @@ def civitai_metadata(url):
     if any(hashes) and metadata['hash'].lower() not in hashes:
         raise ValueError('Civitai SHA-256 differs from API metadata')
     metadata.update(name=name, version=version_name, folder=folder)
-    if folder == 'loras':
+    if is_lora_folder(folder):
+        metadata['strength'] = civitai_strength(version)
         words = version.get('trainedWords')
         if isinstance(words, list):
             prompts = [word.strip() for word in words if isinstance(word, str) and word.strip()]
@@ -904,6 +942,14 @@ def compile_direct_model(url):
             'size': size, 'hash': digest.hexdigest(), 'enable': ''}
 
 
+def compile_models(args):
+    return compile_catalog(
+        args, FIELDS, compile_model, load_manifest, optional_fields=EXTRA_FIELDS,
+        personal_field_pattern=MY_PROMPT_PATTERN, preset_fields=('folder',),
+        new_column='Strength', fill_extras=fill_strength,
+    )
+
+
 def run(args):
     """Dispatch the requested mode and perform preflight before modifying files."""
     if args.command == 'check' and args.dry_run:
@@ -911,7 +957,7 @@ def run(args):
     if args.database.suffix.lower() != '.xlsx':
         raise ValueError('manifest must have the .xlsx extension')
     if args.command == 'compile':
-        compile_catalog(args, FIELDS, compile_model, load_manifest, optional_fields=PROMPT_FIELDS, personal_field_pattern=MY_PROMPT_PATTERN)
+        compile_models(args)
         return 0
     if args.command == 'record':
         return record(args)
@@ -928,7 +974,7 @@ def run(args):
     if manifest.is_relative_to(root):
         raise ValueError('XLSX must be outside the models directory')
     if args.command == 'update':
-        candidates = compile_catalog(args, FIELDS, compile_model, load_manifest, optional_fields=PROMPT_FIELDS, personal_field_pattern=MY_PROMPT_PATTERN)
+        candidates = compile_models(args)
         if candidates and args.dry_run:
             print('Update plan deferred until link-only rows are compiled.')
             return 0
