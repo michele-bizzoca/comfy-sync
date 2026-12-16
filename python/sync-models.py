@@ -29,6 +29,7 @@ from zipfile import BadZipFile, ZipFile, is_zipfile
 
 FIELDS = ('Name', 'Version', 'Folder', 'Filename', 'Size', 'Hash', 'Link', 'Enable')
 PROMPT_FIELDS = tuple(f'Prompt {i}' for i in range(1, 9))
+MY_PROMPT_PATTERN = re.compile(r'my prompt(?: [1-9][0-9]*)?')
 MODEL_EXTENSIONS = frozenset({
     '.safetensors', '.ckpt', '.pt', '.pth', '.bin', '.gguf', '.onnx',
     '.pkl', '.model', '.tflite', '.weights', '.npz', '.sft',
@@ -83,8 +84,9 @@ def load_manifest(path, allow_empty=False):
             header.pop()
         expected = {field.casefold() for field in FIELDS}
         if (len(header) != len(set(header)) or not expected <= set(header)
-                or not set(header) <= expected | {f.casefold() for f in PROMPT_FIELDS}):
-            raise ValueError('XLSX requires: ' + ', '.join(FIELDS) + '; optional: ' + ', '.join(PROMPT_FIELDS))
+                or any(f not in expected and f not in {p.casefold() for p in PROMPT_FIELDS}
+                       and not MY_PROMPT_PATTERN.fullmatch(f) for f in header)):
+            raise ValueError('XLSX requires: ' + ', '.join(FIELDS) + '; optional: ' + ', '.join(PROMPT_FIELDS) + ', My Prompt [number]')
         for number, cells in enumerate(rows, start=2):
             values = ['' if cell.value is None else str(cell.value).strip() for cell in cells]
             if not any(values):
@@ -507,18 +509,22 @@ def record(args):
     if destination.is_relative_to(root):
         raise ValueError('XLSX must be outside the models directory')
     existing = {}
+    my_prompt_fields = ()
     if destination.exists():
         load_manifest(destination, allow_empty=True)
         workbook = load_workbook(destination, read_only=True, keep_links=False)
         try:
             rows = workbook.worksheets[0].values
-            header = [str(value or '').strip().casefold() for value in next(rows)]
+            original_header = [str(value or '').strip() for value in next(rows)]
+            header = [value.casefold() for value in original_header]
+            my_prompt_fields = tuple(value for value in original_header
+                                     if MY_PROMPT_PATTERN.fullmatch(value.casefold()))
             for values in rows:
                 if not any(value is not None and str(value).strip() for value in values):
                     continue
                 row = dict(zip(header, values))
                 rel = relative_path(str(row['folder'] or '').strip(), str(row['filename']).strip())
-                existing[rel] = [row.get(field.casefold()) for field in FIELDS + PROMPT_FIELDS]
+                existing[rel] = [row.get(field.casefold()) for field in FIELDS + PROMPT_FIELDS + my_prompt_fields]
         finally:
             workbook.close()
     files, _ = scan(root)
@@ -545,7 +551,7 @@ def record(args):
     workbook = Workbook()
     try:
         sheet = workbook.active
-        sheet.append(FIELDS + PROMPT_FIELDS)
+        sheet.append(FIELDS + PROMPT_FIELDS + my_prompt_fields)
         for row in rows:
             sheet.append(row)
             # Preserve literal text even when a filename starts with "=".
@@ -905,7 +911,7 @@ def run(args):
     if args.database.suffix.lower() != '.xlsx':
         raise ValueError('manifest must have the .xlsx extension')
     if args.command == 'compile':
-        compile_catalog(args, FIELDS, compile_model, load_manifest, optional_fields=PROMPT_FIELDS)
+        compile_catalog(args, FIELDS, compile_model, load_manifest, optional_fields=PROMPT_FIELDS, personal_field_pattern=MY_PROMPT_PATTERN)
         return 0
     if args.command == 'record':
         return record(args)
@@ -922,7 +928,7 @@ def run(args):
     if manifest.is_relative_to(root):
         raise ValueError('XLSX must be outside the models directory')
     if args.command == 'update':
-        candidates = compile_catalog(args, FIELDS, compile_model, load_manifest, optional_fields=PROMPT_FIELDS)
+        candidates = compile_catalog(args, FIELDS, compile_model, load_manifest, optional_fields=PROMPT_FIELDS, personal_field_pattern=MY_PROMPT_PATTERN)
         if candidates and args.dry_run:
             print('Update plan deferred until link-only rows are compiled.')
             return 0

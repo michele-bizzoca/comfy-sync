@@ -898,6 +898,32 @@ class ModelTests(WorkspaceTestCase):
         self.assertTrue(self.target.exists())
         self.assertFalse(other.exists())
 
+    def test_personal_prompts_compile_and_record(self):
+        from openpyxl import load_workbook
+        headers = models.FIELDS + ('Prompt 1', 'My Prompt 1', 'My Prompt 12')
+        url = self.row[6]
+        self.write_workbook(self.manifest, headers,
+                            [[None, None, None, None, None, None, url, 'X',
+                              None, 'my custom prompt', 'another prompt']])
+        metadata = dict(name=self.row[0], version=self.row[1], folder=self.row[5],
+                        filename=self.row[2], size=self.row[3], hash=self.row[4],
+                        enable='', **{'prompt 1': 'author prompt'})
+        with patch.object(models, 'compile_model', return_value=metadata):
+            self.assertEqual(self.call('compile')[0], 0)
+        self.target.write_bytes(self.data)
+        self.assertEqual(self.call('record')[0], 0)
+        workbook = load_workbook(self.manifest, read_only=True)
+        try:
+            rows = iter(workbook.active.values)
+            header = next(rows)
+            row = next(dict(zip(header, values)) for values in rows
+                       if values[header.index('Filename')] == self.row[2])
+            self.assertEqual(row['Prompt 1'], 'author prompt')
+            self.assertEqual(row['My Prompt 1'], 'my custom prompt')
+            self.assertEqual(row['My Prompt 12'], 'another prompt')
+        finally:
+            workbook.close()
+
     def test_record_models(self):
         """Preserve known metadata, omit absent files and measure new files."""
         old = self.row.copy()
