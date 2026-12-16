@@ -28,6 +28,7 @@ from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile, ZipFile, is_zipfile
 
 FIELDS = ('Name', 'Version', 'Folder', 'Filename', 'Size', 'Hash', 'Link', 'Enable')
+PROMPT_FIELDS = tuple(f'Prompt {i}' for i in range(1, 9))
 MODEL_EXTENSIONS = frozenset({
     '.safetensors', '.ckpt', '.pt', '.pth', '.bin', '.gguf', '.onnx',
     '.pkl', '.model', '.tflite', '.weights', '.npz', '.sft',
@@ -81,8 +82,9 @@ def load_manifest(path, allow_empty=False):
         while header and not header[-1]:
             header.pop()
         expected = {field.casefold() for field in FIELDS}
-        if len(header) != len(FIELDS) or set(header) != expected:
-            raise ValueError('XLSX must contain exactly: ' + ', '.join(FIELDS))
+        if (len(header) != len(set(header)) or not expected <= set(header)
+                or not set(header) <= expected | {f.casefold() for f in PROMPT_FIELDS}):
+            raise ValueError('XLSX requires: ' + ', '.join(FIELDS) + '; optional: ' + ', '.join(PROMPT_FIELDS))
         for number, cells in enumerate(rows, start=2):
             values = ['' if cell.value is None else str(cell.value).strip() for cell in cells]
             if not any(values):
@@ -516,7 +518,7 @@ def record(args):
                     continue
                 row = dict(zip(header, values))
                 rel = relative_path(str(row['folder'] or '').strip(), str(row['filename']).strip())
-                existing[rel] = [row[field.casefold()] for field in FIELDS]
+                existing[rel] = [row.get(field.casefold()) for field in FIELDS + PROMPT_FIELDS]
         finally:
             workbook.close()
     files, _ = scan(root)
@@ -543,7 +545,7 @@ def record(args):
     workbook = Workbook()
     try:
         sheet = workbook.active
-        sheet.append(FIELDS)
+        sheet.append(FIELDS + PROMPT_FIELDS)
         for row in rows:
             sheet.append(row)
             # Preserve literal text even when a filename starts with "=".
@@ -842,6 +844,13 @@ def civitai_metadata(url):
     if any(hashes) and metadata['hash'].lower() not in hashes:
         raise ValueError('Civitai SHA-256 differs from API metadata')
     metadata.update(name=name, version=version_name, folder=folder)
+    if folder == 'loras':
+        words = version.get('trainedWords')
+        if isinstance(words, list):
+            prompts = [word.strip() for word in words if isinstance(word, str) and word.strip()]
+            if len(prompts) > len(PROMPT_FIELDS):
+                print(f'WARNING: {len(prompts)} trigger groups; only the first eight are stored')
+            metadata.update({field.casefold(): prompt for field, prompt in zip(PROMPT_FIELDS, prompts)})
     return metadata
 
 
@@ -896,7 +905,7 @@ def run(args):
     if args.database.suffix.lower() != '.xlsx':
         raise ValueError('manifest must have the .xlsx extension')
     if args.command == 'compile':
-        compile_catalog(args, FIELDS, compile_model, load_manifest)
+        compile_catalog(args, FIELDS, compile_model, load_manifest, optional_fields=PROMPT_FIELDS)
         return 0
     if args.command == 'record':
         return record(args)
@@ -913,7 +922,7 @@ def run(args):
     if manifest.is_relative_to(root):
         raise ValueError('XLSX must be outside the models directory')
     if args.command == 'update':
-        candidates = compile_catalog(args, FIELDS, compile_model, load_manifest)
+        candidates = compile_catalog(args, FIELDS, compile_model, load_manifest, optional_fields=PROMPT_FIELDS)
         if candidates and args.dry_run:
             print('Update plan deferred until link-only rows are compiled.')
             return 0
