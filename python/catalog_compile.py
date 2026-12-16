@@ -4,7 +4,8 @@ import tempfile
 from pathlib import Path
 
 
-def compile_catalog(args, fields, complete, validate, optional_fields=(), personal_field_pattern=None):
+def compile_catalog(args, fields, complete, validate, optional_fields=(), personal_field_pattern=None,
+                    *, preset_fields=(), new_column=None, fill_extras=None):
     from openpyxl import load_workbook
     destination = args.database.resolve(strict=True)
     workbook = load_workbook(destination, keep_links=False)
@@ -19,6 +20,13 @@ def compile_catalog(args, fields, complete, validate, optional_fields=(), person
                     and personal_field_pattern.fullmatch(name)}
         if len(header) != len(set(header)) or not required <= set(header) or not set(header) <= required | optional | personal:
             raise ValueError('XLSX requires: ' + ', '.join(fields) + ('; optional: ' + ', '.join(optional_fields) if optional_fields else ''))
+        changed = False
+        if new_column and new_column.casefold() not in header:
+            index = header.index('enable') + 1
+            header.insert(index, new_column.casefold())
+            sheet.insert_cols(index + 1)
+            sheet.cell(1, index + 1, new_column)
+            changed = True
         columns = {name: i + 1 for i, name in enumerate(header)}
         count = 0
         for number, cells in enumerate(sheet.iter_rows(min_row=2), 2):
@@ -28,17 +36,22 @@ def compile_catalog(args, fields, complete, validate, optional_fields=(), person
             if any(c.data_type in ('f', 'e') for c in cells) or any(values[len(header):]):
                 raise ValueError(f'XLSX row {number}: unexpected cells or formulas')
             row = dict(zip(header, values))
-            # Enable is an independent selection flag, not model metadata.
-            if not row['link'] or any(v for k, v in row.items() if k not in ('link', 'enable') and k not in optional and k not in personal):
-                continue
-            if row.get('enable', '').lower() not in ('', 'x'):
-                raise ValueError(f'XLSX row {number}: enabled must be X or empty')
-            print(f'COMPILE row {number}', flush=True)
-            count += 1
+            link_only = row['link'] and not any(
+                value for key, value in row.items()
+                if key not in ('link', 'enable') and key not in optional
+                and key not in personal and key not in preset_fields
+            )
+            if link_only:
+                if row.get('enable', '').lower() not in ('', 'x'):
+                    raise ValueError(f'XLSX row {number}: enabled must be X or empty')
+                print(f'COMPILE row {number}', flush=True)
+                count += 1
             if args.dry_run:
                 continue
             try:
-                metadata = complete(row['link'])
+                metadata = complete(row['link']) if link_only else {}
+                if fill_extras:
+                    metadata.update(fill_extras(row | metadata))
             except (ValueError, RuntimeError, OSError) as exc:
                 raise ValueError(f'XLSX row {number}: {exc}') from None
             for key, value in metadata.items():
@@ -48,10 +61,11 @@ def compile_catalog(args, fields, complete, validate, optional_fields=(), person
                     continue
                 if key in optional and key not in columns:
                     continue
+                changed = True
                 cell = sheet.cell(number, columns[key], value)
                 if isinstance(value, str):
                     cell.data_type = 's'
-        if count and not args.dry_run:
+        if changed and not args.dry_run:
             with tempfile.TemporaryDirectory(prefix='.compile-', dir=destination.parent) as tmp:
                 staged = Path(tmp) / 'catalog.xlsx'
                 workbook.save(staged)

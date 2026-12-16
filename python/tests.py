@@ -924,6 +924,51 @@ class ModelTests(WorkspaceTestCase):
         finally:
             workbook.close()
 
+    def test_compile_lora_strength(self):
+        from openpyxl import load_workbook
+
+        civitai_url = 'https://civitai.com/api/download/models/123'
+        external_url = 'https://example.com/other.safetensors'
+        version = {'id': 123, 'name': 'v1', 'model': {'name': 'Example', 'type': 'LORA'},
+                   'settings': {'strength': 0.65}, 'files': [{'name': 'example.safetensors'}]}
+        binary = dict(name='example', version='?', filename='example.safetensors',
+                      size=self.row[3], hash=self.row[4], enable='')
+        self.write_workbook(self.manifest, models.FIELDS + ('Prompt 1',), [
+            [None, None, None, None, None, None, civitai_url, 'X', 'custom'],
+            [None, None, 'loras/styles', None, None, None, external_url],
+            ['Existing', 'v1', 'loras', 'existing.safetensors', *self.row[3:5], civitai_url, 'X'],
+            [self.row[index] for index in (0, 1, 5, 2, 3, 4, 6, 7)],
+        ])
+        original = self.manifest.read_bytes()
+        with patch('httpx.Client') as client, patch.object(models, 'auth_token', return_value=None), \
+                patch.object(models, 'compile_direct_model', side_effect=[
+                    binary, binary | {'filename': 'other.safetensors'},
+                ]) as download:
+            response = client.return_value.__enter__.return_value.get.return_value
+            response.status_code = 200
+            response.json.return_value = version
+            self.assertEqual(self.call('compile', '--dry-run')[0], 0)
+            self.assertEqual(self.manifest.read_bytes(), original)
+            client.assert_not_called()
+            download.assert_not_called()
+            code, out = self.call('compile')
+            self.assertEqual(code, 0, out)
+            self.assertEqual(download.call_count, 2)
+            self.assertEqual(client.return_value.__enter__.return_value.get.call_count, 2)
+            self.assertEqual(self.call('compile')[0], 0)
+            self.assertEqual(client.return_value.__enter__.return_value.get.call_count, 2)
+
+        workbook = load_workbook(self.manifest, read_only=True)
+        try:
+            headers, *rows = workbook.active.values
+            self.assertEqual(headers[7:10], ('Enable', 'Strength', 'Prompt 1'))
+            self.assertEqual([row[8] for row in rows], [0.65, 1, 0.65, None])
+            self.assertEqual(rows[0][9], 'custom')
+        finally:
+            workbook.close()
+        self.assertEqual(models.civitai_strength({'settings': {'strength': 0}}), 0)
+        self.assertEqual(models.civitai_strength({'settings': {'strength': None}}), 1)
+
     def test_record_models(self):
         """Preserve known metadata, omit absent files and measure new files."""
         old = self.row.copy()
