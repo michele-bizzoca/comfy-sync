@@ -29,9 +29,8 @@ from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile, ZipFile, is_zipfile
 
 FIELDS = ('Name', 'Version', 'Folder', 'Filename', 'Size', 'Hash', 'Link', 'Enable')
-PROMPT_PATTERN = re.compile(r'prompt [1-9][0-9]*')
+LEGACY_PROMPT_PATTERN = re.compile(r'prompt [1-9][0-9]*|my prompt(?: [1-9][0-9]*)?')
 OPTIONAL_FIELDS = ('Strength', 'Prompt 1', 'Prompt 2', 'Prompt 3', 'Prompt 4')
-MY_PROMPT_PATTERN = re.compile(r'my prompt(?: [1-9][0-9]*)?')
 MODEL_EXTENSIONS = frozenset({
     '.safetensors', '.ckpt', '.pt', '.pth', '.bin', '.gguf', '.onnx',
     '.pkl', '.model', '.tflite', '.weights', '.npz', '.sft',
@@ -86,9 +85,8 @@ def load_manifest(path, allow_empty=False):
             header.pop()
         expected = {field.casefold() for field in FIELDS}
         if (len(header) != len(set(header)) or not expected <= set(header)
-                or any(f not in expected and f != 'strength' and not PROMPT_PATTERN.fullmatch(f)
-                       and not MY_PROMPT_PATTERN.fullmatch(f) for f in header)):
-            raise ValueError('XLSX requires: ' + ', '.join(FIELDS) + '; optional: Strength, Prompt 1 through Prompt 4, My Prompt [number]')
+                or any(f not in expected and f != 'strength' and not LEGACY_PROMPT_PATTERN.fullmatch(f) for f in header)):
+            raise ValueError('XLSX requires: ' + ', '.join(FIELDS) + '; optional: Strength, Prompt 1 through Prompt 4')
         for number, cells in enumerate(rows, start=2):
             values = ['' if cell.value is None else str(cell.value).strip() for cell in cells]
             if not any(values):
@@ -511,16 +509,12 @@ def record(args):
     if destination.is_relative_to(root):
         raise ValueError('XLSX must be outside the models directory')
     existing = {}
-    my_prompt_fields = ()
     if destination.exists():
         load_manifest(destination, allow_empty=True)
         workbook = load_workbook(destination, read_only=True, keep_links=False)
         try:
             rows = workbook.worksheets[0].values
-            original_header = [str(value or '').strip() for value in next(rows)]
-            header = [value.casefold() for value in original_header]
-            my_prompt_fields = tuple(value for value in original_header
-                                     if MY_PROMPT_PATTERN.fullmatch(value.casefold()))
+            header = [str(value or '').strip().casefold() for value in next(rows)]
             for values in rows:
                 if not any(value is not None and str(value).strip() for value in values):
                     continue
@@ -529,7 +523,7 @@ def record(args):
                 existing[rel] = row
         finally:
             workbook.close()
-    fields = FIELDS + OPTIONAL_FIELDS + my_prompt_fields
+    fields = FIELDS + OPTIONAL_FIELDS
     files, _ = scan(root)
     rows = []
     for rel, path in sorted(files.items()):
@@ -952,7 +946,7 @@ def model_row_defaults(row):
 def compile_model_catalog(args):
     return compile_catalog(
         args, FIELDS, compile_model, load_manifest, optional_fields=OPTIONAL_FIELDS,
-        personal_field_pattern=MY_PROMPT_PATTERN, legacy_field_pattern=PROMPT_PATTERN,
+        legacy_field_pattern=LEGACY_PROMPT_PATTERN,
         fixed_optional_fields=True, row_defaults=model_row_defaults,
     )
 

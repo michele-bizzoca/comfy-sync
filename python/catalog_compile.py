@@ -4,7 +4,7 @@ import tempfile
 from pathlib import Path
 
 
-def compile_catalog(args, fields, complete, validate, optional_fields=(), personal_field_pattern=None, legacy_field_pattern=None, fixed_optional_fields=False, row_defaults=None):
+def compile_catalog(args, fields, complete, validate, optional_fields=(), legacy_field_pattern=None, fixed_optional_fields=False, row_defaults=None):
     from openpyxl import load_workbook
     destination = args.database.resolve(strict=True)
     workbook = load_workbook(destination, keep_links=False)
@@ -15,11 +15,9 @@ def compile_catalog(args, fields, complete, validate, optional_fields=(), person
             header.pop()
         required = {f.casefold() for f in fields}
         optional = {f.casefold() for f in optional_fields}
-        personal = {name for name in header if personal_field_pattern is not None
-                    and personal_field_pattern.fullmatch(name)}
         legacy = {name for name in header if legacy_field_pattern is not None
                   and legacy_field_pattern.fullmatch(name)}
-        if len(header) != len(set(header)) or not required <= set(header) or not set(header) <= required | optional | personal | legacy:
+        if len(header) != len(set(header)) or not required <= set(header) or not set(header) <= required | optional | legacy:
             raise ValueError('XLSX requires: ' + ', '.join(fields) + ('; optional: ' + ', '.join(optional_fields) if optional_fields else ''))
         def ensure_optional_columns():
             position = header.index('enable') + 1
@@ -55,7 +53,7 @@ def compile_catalog(args, fields, complete, validate, optional_fields=(), person
                         row[key] = str(value)
                         changed = True
             # Enable is an independent selection flag, not model metadata.
-            if not row['link'] or any(v for k, v in row.items() if k not in ('link', 'enable') and k not in optional and k not in personal and k not in legacy):
+            if not row['link'] or any(v for k, v in row.items() if k not in ('link', 'enable') and k not in optional and k not in legacy):
                 continue
             if row.get('enable', '').lower() not in ('', 'x'):
                 raise ValueError(f'XLSX row {number}: enabled must be X or empty')
@@ -70,8 +68,6 @@ def compile_catalog(args, fields, complete, validate, optional_fields=(), person
             if fixed_optional_fields and ensure_optional_columns():
                 columns = {name: i + 1 for i, name in enumerate(header)}
             for key, value in metadata.items():
-                if key in personal:
-                    continue
                 if (key == 'enable' or key in optional) and row.get(key):
                     continue
                 if key in optional and key not in columns:
