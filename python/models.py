@@ -86,12 +86,12 @@ def load_manifest(path, allow_empty=False, folder=None):
         rows = enumerate(
             sheet.iter_rows(min_col=1, max_col=max(sheet.max_column or 0, len(FIELDS))), start=1,
         )
-        _, header = read_header(rows)
+        _, offset, header = read_header(rows)
         expected = {field.casefold() for field in FIELDS}
         if (len(header) != len(set(header)) or not expected <= set(header)
                 or any(f not in expected and f != 'strength' and not LEGACY_PROMPT_PATTERN.fullmatch(f) for f in header)):
             raise ValueError('XLSX requires: ' + ', '.join(FIELDS) + '; optional: Strength, Prompt 1 through Prompt 4')
-        folder_column = header.index('folder')
+        folder_column = offset + header.index('folder')
         for number, cells in rows:
             values = ['' if cell.value is None else str(cell.value).strip() for cell in cells]
             if not any(values):
@@ -101,9 +101,9 @@ def load_manifest(path, allow_empty=False, folder=None):
             try:
                 if any(cell.data_type in ('f', 'e') for cell in cells):
                     raise ValueError('formulas and Excel errors are unsupported')
-                if any(values[len(header):]):
+                if any(values[:offset]) or any(values[offset + len(header):]):
                     raise ValueError('unexpected values beyond the header')
-                row = dict(zip(header, values))
+                row = dict(zip(header, values[offset:]))
                 # Descriptive metadata is not the unique catalog key.
                 key = (row['name'], row['version'])
                 if not row['name'] or not row['filename']:
@@ -528,12 +528,12 @@ def record(args):
         workbook = load_workbook(destination, read_only=True, keep_links=False)
         try:
             rows = enumerate(workbook.worksheets[0].iter_rows(), start=1)
-            _, header = read_header(rows)
+            _, offset, header = read_header(rows)
             for number, cells in rows:
                 values = [cell.value for cell in cells]
                 if not any(value is not None and str(value).strip() for value in values):
                     continue
-                row = dict(zip(header, values))
+                row = dict(zip(header, values[offset:]))
                 if not in_folder(row['folder'], folder):
                     continue
                 scoped_rows.append(number)
@@ -583,7 +583,7 @@ def record(args):
         else:
             sheet.append(fields)
         for row in rows:
-            sheet.append(row)
+            sheet.append([None] * offset + row if preserve else row)
             # Preserve literal text even when a filename starts with "=".
             for cell in sheet[sheet.max_row]:
                 if isinstance(cell.value, str):

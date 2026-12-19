@@ -959,6 +959,7 @@ class ModelTests(WorkspaceTestCase):
 
         workbook = load_workbook(self.manifest)
         workbook.active.insert_rows(1, amount=2)
+        workbook.active.insert_cols(1)
         workbook.active['A2'] = '   '
         workbook.save(self.manifest)
         workbook.close()
@@ -968,7 +969,7 @@ class ModelTests(WorkspaceTestCase):
         workbook = load_workbook(self.manifest)
         try:
             self.assertIsNone(workbook.active['I1'].value)
-            self.assertEqual(workbook.active['I3'].value, 'Strength')
+            self.assertEqual(workbook.active['J3'].value, 'Strength')
         finally:
             workbook.close()
         self.target.write_bytes(self.data)
@@ -1149,8 +1150,8 @@ class ExtensionTests(WorkspaceTestCase):
     def test_extension_header_after_blank_rows(self):
         self.write_workbook(self.xlsx, (), [
             ['   '],
-            extensions.FIELDS,
-            ['Example', 'https://github.com/example/example.git', ''],
+            [None, *extensions.FIELDS],
+            [None, 'Example', 'https://github.com/example/example.git', ''],
         ])
         self.assertIn('Example', extensions.load_manifest(self.xlsx))
 

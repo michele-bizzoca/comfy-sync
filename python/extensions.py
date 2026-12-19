@@ -54,7 +54,7 @@ def load_manifest(path):
     try:
         rows = enumerate(workbook.worksheets[0].iter_rows(), start=1)
         # Accept reordered, case-insensitive headers but reject additional columns.
-        _, header = read_header(rows)
+        _, offset, header = read_header(rows)
         if len(header) != 3 or set(header) != {x.casefold() for x in FIELDS}:
             raise ValueError('XLSX must contain exactly: ' + ', '.join(FIELDS))
         for number, cells in rows:
@@ -62,9 +62,9 @@ def load_manifest(path):
             if not any(values):
                 continue
             try:
-                if any(cell.data_type in ('f', 'e') for cell in cells) or any(values[3:]):
+                if any(cell.data_type in ('f', 'e') for cell in cells) or any(values[:offset]) or any(values[offset + len(header):]):
                     raise ValueError('unexpected cells or formulas')
-                row = dict(zip(header, values))
+                row = dict(zip(header, values[offset:]))
                 name, url, commit = (row[k] for k in ('name', 'link', 'commit'))
                 if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', name) or name == '__pycache__':
                     raise ValueError('unsafe extension name')

@@ -12,7 +12,8 @@ def read_header(rows):
         while header and not header[-1]:
             header.pop()
         if header:
-            return number, header
+            offset = next(index for index, name in enumerate(header) if name)
+            return number, offset, header[offset:]
     raise ValueError('XLSX has no header row')
 
 
@@ -22,7 +23,7 @@ def compile_catalog(args, fields, complete, validate, optional_fields=(), legacy
     workbook = load_workbook(destination, keep_links=False)
     try:
         sheet = workbook.worksheets[0]
-        header_row, header = read_header(enumerate(sheet.iter_rows(), start=1))
+        header_row, offset, header = read_header(enumerate(sheet.iter_rows(), start=1))
         required = {f.casefold() for f in fields}
         optional = {f.casefold() for f in optional_fields}
         legacy = {name for name in header if legacy_field_pattern is not None
@@ -37,8 +38,8 @@ def compile_catalog(args, fields, complete, validate, optional_fields=(), legacy
                 if key in header:
                     position = header.index(key) + 1
                     continue
-                sheet.insert_cols(position + 1)
-                sheet.cell(header_row, position + 1, field)
+                sheet.insert_cols(offset + position + 1)
+                sheet.cell(header_row, offset + position + 1, field)
                 header.insert(position, key)
                 position += 1
                 changed = True
@@ -46,17 +47,17 @@ def compile_catalog(args, fields, complete, validate, optional_fields=(), legacy
 
         changed = (fixed_optional_fields and not args.dry_run
                    and args.command == 'compile' and ensure_optional_columns())
-        columns = {name: i + 1 for i, name in enumerate(header)}
+        columns = {name: offset + i + 1 for i, name in enumerate(header)}
         count = 0
         for number in range(header_row + 1, sheet.max_row + 1):
             cells = sheet[number]
             values = [str(c.value if c.value is not None else '').strip() for c in cells]
             if not any(values):
                 continue
-            row = dict(zip(header, values))
+            row = dict(zip(header, values[offset:]))
             if row_filter is not None and not row_filter(row):
                 continue
-            if any(c.data_type in ('f', 'e') for c in cells) or any(values[len(header):]):
+            if any(c.data_type in ('f', 'e') for c in cells) or any(values[:offset]) or any(values[offset + len(header):]):
                 raise ValueError(f'XLSX row {number}: unexpected cells or formulas')
             candidate = row['link'] and not any(
                 value for key, value in row.items()
@@ -83,7 +84,7 @@ def compile_catalog(args, fields, complete, validate, optional_fields=(), legacy
             except (ValueError, RuntimeError, OSError) as exc:
                 raise ValueError(f'XLSX row {number}: {exc}') from None
             if fixed_optional_fields and ensure_optional_columns():
-                columns = {name: i + 1 for i, name in enumerate(header)}
+                columns = {name: offset + i + 1 for i, name in enumerate(header)}
             if prefilled_fields and row_defaults is not None:
                 effective_row = {**row, **metadata}
                 effective_row.update({key: row[key] for key in prefilled_fields if row.get(key)})
