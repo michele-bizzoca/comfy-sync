@@ -44,18 +44,18 @@ Once the inventory is ready, provision and start ComfyUI:
 
 | Command | Inventory | Purpose |
 |---|---|---|
-| `sync-models` | `model-db.xlsx` | Download and verify model files. |
-| `sync-extensions` | `extension-db.xlsx` | Synchronize Git extensions, optionally pinned to commits. |
-| `sync-versions` | `version-db.env` | Check, install, or record runtime versions. |
-| `sync-config` | `config-db.json` | Synchronize native ComfyUI settings. |
-| `sync-tokens` | `token-db.env` | Validate local environment assignments. |
+| `models` | `model-db.xlsx` | Download and verify model files. |
+| `extensions` | `extension-db.xlsx` | Synchronize Git extensions, optionally pinned to commits. |
+| `versions` | `version-db.env` | Check, install, or record runtime versions. |
+| `config` | `config-db.json` | Synchronize native ComfyUI settings. |
+| `tokens` | `token-db.env` | Validate local environment assignments. |
 
 ## Verification and safety
 
 ```bash
-./comfy-sync.sh sync-models update --dry-run
-./comfy-sync.sh sync-extensions update --dry-run
-./comfy-sync.sh sync-models verify --only-models
+./comfy-sync.sh models update --dry-run
+./comfy-sync.sh extensions update --dry-run
+./comfy-sync.sh models verify --only-models
 ```
 
 Update and remove can delete files or repositories not listed in the desired inventory. Use dedicated managed directories and review dry runs before making changes. Model verification checks SHA-256 by default; `--skip-sha` is faster but cannot detect same-size corruption. Keep real tokens out of Git.

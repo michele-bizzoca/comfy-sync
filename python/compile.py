@@ -16,7 +16,7 @@ def main():
     args = parser.parse_args()
     report = PhaseReport("compile")
     for name in ("extensions", "models"):
-        command = [sys.executable, str(SELF / ("sync-" + name + ".py")), "compile"]
+        command = [sys.executable, str(SELF / f"{name}.py"), "compile"]
         if args.dry_run:
             command.append("--dry-run")
         report.attempt(f"Compile {name}", lambda command=command: subprocess.run(command, check=True))

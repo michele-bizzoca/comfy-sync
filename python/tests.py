@@ -7,7 +7,6 @@ Git and installation operations to exercise CLI behavior and safety guarantees.
 
 import contextlib
 import hashlib
-import importlib
 import io
 import json
 import os
@@ -21,10 +20,8 @@ from zipfile import ZipFile
 
 from openpyxl import Workbook
 
-# Import the hyphenated script filenames using importlib.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-models = importlib.import_module("sync-models")
-extensions = importlib.import_module("sync-extensions")
+import extensions
+import models
 
 
 class WorkspaceTestCase(unittest.TestCase):
@@ -921,6 +918,39 @@ class ModelTests(WorkspaceTestCase):
             self.assertEqual(row['Prompt 1'], 'author prompt')
             self.assertEqual(row['My Prompt 1'], 'my custom prompt')
             self.assertEqual(row['My Prompt 12'], 'another prompt')
+        finally:
+            workbook.close()
+
+    def test_compile_adds_strength_and_numbered_prompt_columns(self):
+        from openpyxl import load_workbook
+        url = self.row[6]
+        headers = models.FIELDS + ('Prompt 1', 'My Prompt')
+        self.write_workbook(self.manifest, headers, [
+            [None] * 6 + [url, 'X', None, 'first custom prompt'],
+            [None] * 6 + [url + '?variant=2', '', None, 'second custom prompt'],
+            ['Existing', '1', 'loras', 'existing.safetensors',
+             self.row[3], self.row[4], url, '', None, None],
+        ])
+        metadata = dict(name='Example', version='1', folder='loras',
+                        filename='first.safetensors', size=self.row[3], hash=self.row[4],
+                        enable='', strength=0.7)
+        metadata.update({f'prompt {i}': f'author {i}' for i in range(1, 5)})
+        second = dict(metadata, filename='second.safetensors', strength=0)
+        with patch.object(models, 'compile_model', side_effect=[metadata, second]):
+            self.assertEqual(self.call('compile')[0], 0)
+        workbook = load_workbook(self.manifest, read_only=True)
+        try:
+            rows = iter(workbook.active.values)
+            header = next(rows)
+            self.assertEqual(header[7:], ('Enable', 'Strength') +
+                             tuple(f'Prompt {i}' for i in range(1, 5)) + ('My Prompt',))
+            first_row, second_row, existing_row = [dict(zip(header, values)) for values in rows]
+            self.assertEqual(first_row['Strength'], 0.7)
+            self.assertEqual(second_row['Strength'], 0)
+            self.assertEqual(existing_row['Strength'], 1)
+            self.assertIsNone(existing_row['Prompt 4'])
+            self.assertEqual(second_row['Prompt 4'], 'author 4')
+            self.assertEqual(second_row['My Prompt'], 'second custom prompt')
         finally:
             workbook.close()
 

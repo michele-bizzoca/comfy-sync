@@ -20,11 +20,11 @@ workspace/
       record.py
       compile.py
       start.py
-      sync-models.py
-      sync-extensions.py
-      sync-versions.py
-      sync-config.py
-      sync-tokens.py
+      models.py
+      extensions.py
+      versions.py
+      config.py
+      tokens.py
       tests.py
   comfy-db-main/
     model-db.xlsx
@@ -75,7 +75,7 @@ Every Python entry point supports `-h` and `--help`. Both dispatchers provide ge
 ```sh
 ./comfy-sync.sh --help
 ./comfy-sync.sh setup -h
-./comfy-sync.sh sync-models --help
+./comfy-sync.sh models --help
 ./comfy-sync.sh start --help
 ```
 
@@ -83,13 +83,13 @@ On Windows, the equivalent dispatcher syntax is:
 
 ```bat
 comfy-sync.bat --help
-comfy-sync.bat sync-extensions --help
+comfy-sync.bat extensions --help
 ```
 
 Python entry points can also be invoked directly:
 
 ```sh
-python python/sync-versions.py --help
+python python/versions.py --help
 python python/tests.py --help
 ```
 
@@ -209,13 +209,13 @@ The model parser accepts arbitrary valid environment variable names, blank lines
 
 ## Command reference
 
-Use `./comfy-sync.sh COMMAND [ARGUMENTS...]` (or `comfy-sync.bat COMMAND [ARGUMENTS...]` on Windows, subject to the platform limitations above). The dispatcher uses the managed interpreter, except that sync-versions uses system Python and setup falls back to it if the venv is absent. Every synchronizer requires an explicit mode; there is no default mode. `--help` displays usage. Direct Python invocation is also available.
+Use `./comfy-sync.sh COMMAND [ARGUMENTS...]` (or `comfy-sync.bat COMMAND [ARGUMENTS...]` on Windows, subject to the platform limitations above). The dispatcher uses the managed interpreter, except that versions uses system Python and setup falls back to it if the venv is absent. Every synchronizer requires an explicit mode; there is no default mode. `--help` displays usage. Direct Python invocation is also available.
 
 ### Models and extensions
 
 ```sh
-python python/sync-models.py {update|add|remove|verify|check|record|compile} [options]
-python python/sync-extensions.py {update|add|remove|verify|check|record|compile} [options]
+python python/models.py {update|add|remove|verify|check|record|compile} [options]
+python python/extensions.py {update|add|remove|verify|check|record|compile} [options]
 ```
 
 | Mode | Models | Extensions |
@@ -247,33 +247,33 @@ Explicit paths are interpreted relative to the invoking working directory if not
 Examples:
 
 ```sh
-python python/sync-models.py check
-python python/sync-models.py update --dry-run
-python python/sync-models.py verify
-python python/sync-models.py verify --skip-sha --only-models
-python python/sync-models.py record --database /tmp/model-db.xlsx
-python python/sync-extensions.py add --python ../comfy-venv/bin/python
-python python/sync-extensions.py verify --directory ../comfy-extensions
+python python/models.py check
+python python/models.py update --dry-run
+python python/models.py verify
+python python/models.py verify --skip-sha --only-models
+python python/models.py record --database /tmp/model-db.xlsx
+python python/extensions.py add --python ../comfy-venv/bin/python
+python python/extensions.py verify --directory ../comfy-extensions
 ```
 
 Exit status: 0 success (including dry-run plans), 1 operational/validation failure or real verify discrepancies, 2 argparse usage errors.
 
 ### Compile link-only rows
 
-Enter a direct HTTPS download URL (models) or HTTPS Git repository URL (extensions) in the Link column, leaving every other cell in that row blank. Run `sync-models compile` or `sync-extensions compile`. Existing populated rows and blank rows are left in place. The workbook is staged, validated and atomically replaced only after all rows succeed. `--dry-run` lists candidate rows without network access or writes.
+Enter a direct HTTPS download URL (models) or HTTPS Git repository URL (extensions) in the Link column, leaving every other cell in that row blank. Run `models compile` or `extensions compile`. Existing populated rows and blank rows are left in place. The workbook is staged, validated and atomically replaced only after all rows succeed. `--dry-run` lists candidate rows without network access or writes.
 
 Model compilation streams the entire binary response to compute the byte size and SHA-256 without installing the model. The filename comes from Content-Disposition or the final URL; Name defaults to the filename stem, Version to `?`, Folder remains empty and Enable remains blank until reviewed. ZIP archives and unsupported filename extensions are rejected. Set the intended Folder and Enable before deploying. For Civitai direct downloads (`https://civitai.com/api/download/models/VERSION_ID`), compilation queries the model-version API and, if necessary, the parent model API. Name and Version come from the API, Folder from the model type, and Link is preserved including file-selection parameters. The binary is streamed to calculate exact size and SHA-256, checking the downloaded filename and hash against the version metadata. Presentation page URLs and unsupported types are rejected; Enable remains blank. Extension compilation derives Name from the repository URL and checks remote HEAD; Commit remains blank to follow the default branch. Neither operation modifies the managed installation.
 
 ### Versions, configuration and tokens
 
 ```sh
-./comfy-sync.sh sync-versions check
-./comfy-sync.sh sync-versions verify
-./comfy-sync.sh sync-versions update
-./comfy-sync.sh sync-versions record
-./comfy-sync.sh sync-config update
-./comfy-sync.sh sync-config record
-./comfy-sync.sh sync-tokens check
+./comfy-sync.sh versions check
+./comfy-sync.sh versions verify
+./comfy-sync.sh versions update
+./comfy-sync.sh versions record
+./comfy-sync.sh config update
+./comfy-sync.sh config record
+./comfy-sync.sh tokens check
 ```
 
 | Synchronizer / mode | Behavior |
@@ -290,7 +290,7 @@ All three accept `--database PATH` (the file itself, not a directory) and `--dry
 
 ## Lifecycle commands
 
-Stop ComfyUI before running `sync-versions update`. The command runs the same runtime installer as Setup and skips model, extension and configuration synchronization. It reuses a matching Python environment and compatible Torch packages. When the Python version changes, it keeps the old venv in a sibling backup directory. The new venv contains the core runtime dependencies. Extensions that require additional Python packages may need their requirements installed separately.
+Stop ComfyUI before running `versions update`. The command runs the same runtime installer as Setup and skips model, extension and configuration synchronization. It reuses a matching Python environment and compatible Torch packages. When the Python version changes, it keeps the old venv in a sibling backup directory. The new venv contains the core runtime dependencies. Extensions that require additional Python packages may need their requirements installed separately.
 
 ### setup
 
@@ -340,8 +340,8 @@ bash -n comfy-sync.sh
 Validate real catalogs without modifying them:
 
 ```sh
-python python/sync-models.py check --database ../comfy-db-main/model-db.xlsx
-python python/sync-extensions.py check --database ../comfy-db-main/extension-db.xlsx
+python python/models.py check --database ../comfy-db-main/model-db.xlsx
+python python/extensions.py check --database ../comfy-db-main/extension-db.xlsx
 ```
 
 The unit suite covers catalog validation, discovery, dry-run, record, download handling, extension reconciliation and requirements interpreter selection. A real GPU deployment and shell integration tests are separate from the Python unit suite. The latest dispatcher and extracted synchronizers have not yet been integration-tested; the Windows dispatcher is untested on Windows.

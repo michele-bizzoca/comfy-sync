@@ -7,8 +7,8 @@ when the download URL is unknown; a required download then fails explicitly.
 """
 import argparse
 import hashlib
-import importlib
 import json
+import math
 import os
 import re
 import shutil
@@ -21,6 +21,7 @@ from contextlib import closing
 from email.message import Message
 from urllib.parse import unquote
 from catalog_compile import compile_catalog
+from tokens import read_tokens
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from urllib.parse import urljoin, urlsplit
@@ -28,7 +29,8 @@ from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile, ZipFile, is_zipfile
 
 FIELDS = ('Name', 'Version', 'Folder', 'Filename', 'Size', 'Hash', 'Link', 'Enable')
-PROMPT_FIELDS = tuple(f'Prompt {i}' for i in range(1, 9))
+PROMPT_PATTERN = re.compile(r'prompt [1-9][0-9]*')
+OPTIONAL_FIELDS = ('Strength', 'Prompt 1', 'Prompt 2', 'Prompt 3', 'Prompt 4')
 MY_PROMPT_PATTERN = re.compile(r'my prompt(?: [1-9][0-9]*)?')
 MODEL_EXTENSIONS = frozenset({
     '.safetensors', '.ckpt', '.pt', '.pth', '.bin', '.gguf', '.onnx',
@@ -84,9 +86,9 @@ def load_manifest(path, allow_empty=False):
             header.pop()
         expected = {field.casefold() for field in FIELDS}
         if (len(header) != len(set(header)) or not expected <= set(header)
-                or any(f not in expected and f not in {p.casefold() for p in PROMPT_FIELDS}
+                or any(f not in expected and f != 'strength' and not PROMPT_PATTERN.fullmatch(f)
                        and not MY_PROMPT_PATTERN.fullmatch(f) for f in header)):
-            raise ValueError('XLSX requires: ' + ', '.join(FIELDS) + '; optional: ' + ', '.join(PROMPT_FIELDS) + ', My Prompt [number]')
+            raise ValueError('XLSX requires: ' + ', '.join(FIELDS) + '; optional: Strength, Prompt 1 through Prompt 4, My Prompt [number]')
         for number, cells in enumerate(rows, start=2):
             values = ['' if cell.value is None else str(cell.value).strip() for cell in cells]
             if not any(values):
@@ -190,7 +192,7 @@ def load_token_file(script_dir):
     path = discover_db(script_dir) / 'token-db.env'
     if not path.exists():
         return {}
-    return importlib.import_module("sync-tokens").read_tokens(path)
+    return read_tokens(path)
 
 
 def auth_token(url):
@@ -524,9 +526,10 @@ def record(args):
                     continue
                 row = dict(zip(header, values))
                 rel = relative_path(str(row['folder'] or '').strip(), str(row['filename']).strip())
-                existing[rel] = [row.get(field.casefold()) for field in FIELDS + PROMPT_FIELDS + my_prompt_fields]
+                existing[rel] = row
         finally:
             workbook.close()
+    fields = FIELDS + OPTIONAL_FIELDS + my_prompt_fields
     files, _ = scan(root)
     rows = []
     for rel, path in sorted(files.items()):
@@ -537,11 +540,15 @@ def record(args):
         relative_path(folder, rel.name)
         # Existing rows retain metadata (including size and hash); new rows are measured.
         if rel in existing:
-            row = existing[rel]
-            row[FIELDS.index('Enable')] = 'X'
+            saved = existing[rel]
+            saved['enable'] = 'X'
+            if saved.get('strength') in (None, ''):
+                saved.update(model_row_defaults(saved))
+            row = [saved.get(name.casefold()) for name in fields]
         else:
             row = ['?', '?', folder, rel.name, path.stat().st_size,
-                   sha256(path) if not args.dry_run else None, '?', 'X']
+                   sha256(path) if not args.dry_run else None, '?', 'X',
+                   model_row_defaults({'folder': folder}).get('strength')]
         rows.append(row)
         print(f'RECORD {rel}')
     for rel in sorted(set(existing) - set(files)):
@@ -551,7 +558,7 @@ def record(args):
     workbook = Workbook()
     try:
         sheet = workbook.active
-        sheet.append(FIELDS + PROMPT_FIELDS + my_prompt_fields)
+        sheet.append(fields)
         for row in rows:
             sheet.append(row)
             # Preserve literal text even when a filename starts with "=".
@@ -799,6 +806,38 @@ CIVITAI_FOLDERS = {
 }
 
 
+def civitai_strength(client, hostname, version, headers):
+    """Read the exact version's structured setting, when Civitai exposes it."""
+    import httpx
+    settings = version.get('settings')
+    if not isinstance(settings, dict):
+        model_id = str(version.get('modelId', ''))
+        if not model_id.isdecimal():
+            return None
+        try:
+            response = client.get(f'https://{hostname}/models/{model_id}', headers={
+                'Accept': 'text/html', 'User-Agent': headers['User-Agent'],
+            })
+            if response.status_code != 200:
+                return None
+            match = re.search(r'<script[^>]*\bid="__NEXT_DATA__"[^>]*>(.*?)</script>',
+                              response.text, re.DOTALL)
+            if not match:
+                return None
+            page = json.loads(match[1])['props']['pageProps']['trpcState']['json']
+            for query in page['queries']:
+                if query['queryKey'][0] == ['model', 'getById']:
+                    for candidate in query['state']['data']['modelVersions']:
+                        if candidate['id'] == version['id']:
+                            settings = candidate.get('settings')
+        except (ValueError, KeyError, TypeError, IndexError):
+            return None
+        except httpx.HTTPError:
+            return None
+    strength = settings.get('strength') if isinstance(settings, dict) else None
+    return strength if type(strength) in (int, float) and math.isfinite(strength) else None
+
+
 def civitai_metadata(url):
     """Resolve a direct Civitai download to its exact version and model metadata."""
     import httpx
@@ -832,9 +871,10 @@ def civitai_metadata(url):
                 if response.status_code != 200:
                     raise DownloadError(f'Civitai model API HTTP {response.status_code}')
                 model = response.json()
+            folder = CIVITAI_FOLDERS.get(str(model.get('type', '')).casefold())
+            strength = civitai_strength(client, parsed.hostname, version, headers) if folder == 'loras' else None
     except (httpx.HTTPError, ValueError):
         raise DownloadError('cannot retrieve Civitai model metadata') from None
-    folder = CIVITAI_FOLDERS.get(str(model.get('type', '')).casefold())
     if folder is None:
         raise ValueError(f'unsupported Civitai model type: {model.get("type")}')
     name, version_name = model.get('name'), version.get('name')
@@ -851,12 +891,11 @@ def civitai_metadata(url):
         raise ValueError('Civitai SHA-256 differs from API metadata')
     metadata.update(name=name, version=version_name, folder=folder)
     if folder == 'loras':
-        words = version.get('trainedWords')
-        if isinstance(words, list):
-            prompts = [word.strip() for word in words if isinstance(word, str) and word.strip()]
-            if len(prompts) > len(PROMPT_FIELDS):
-                print(f'WARNING: {len(prompts)} trigger groups; only the first eight are stored')
-            metadata.update({field.casefold(): prompt for field, prompt in zip(PROMPT_FIELDS, prompts)})
+        metadata['strength'] = 1 if strength is None else strength
+    words = version.get('trainedWords')
+    if isinstance(words, list):
+        prompts = [word.strip() for word in words if isinstance(word, str) and word.strip()]
+        metadata.update({f'prompt {number}': prompt for number, prompt in enumerate(prompts[:4], 1)})
     return metadata
 
 
@@ -904,6 +943,20 @@ def compile_direct_model(url):
             'size': size, 'hash': digest.hexdigest(), 'enable': ''}
 
 
+def model_row_defaults(row):
+    if str(row.get('folder') or '').strip().split('/')[0].casefold() == 'loras':
+        return {'strength': 1}
+    return {}
+
+
+def compile_model_catalog(args):
+    return compile_catalog(
+        args, FIELDS, compile_model, load_manifest, optional_fields=OPTIONAL_FIELDS,
+        personal_field_pattern=MY_PROMPT_PATTERN, legacy_field_pattern=PROMPT_PATTERN,
+        fixed_optional_fields=True, row_defaults=model_row_defaults,
+    )
+
+
 def run(args):
     """Dispatch the requested mode and perform preflight before modifying files."""
     if args.command == 'check' and args.dry_run:
@@ -911,7 +964,7 @@ def run(args):
     if args.database.suffix.lower() != '.xlsx':
         raise ValueError('manifest must have the .xlsx extension')
     if args.command == 'compile':
-        compile_catalog(args, FIELDS, compile_model, load_manifest, optional_fields=PROMPT_FIELDS, personal_field_pattern=MY_PROMPT_PATTERN)
+        compile_model_catalog(args)
         return 0
     if args.command == 'record':
         return record(args)
@@ -928,7 +981,7 @@ def run(args):
     if manifest.is_relative_to(root):
         raise ValueError('XLSX must be outside the models directory')
     if args.command == 'update':
-        candidates = compile_catalog(args, FIELDS, compile_model, load_manifest, optional_fields=PROMPT_FIELDS, personal_field_pattern=MY_PROMPT_PATTERN)
+        candidates = compile_model_catalog(args)
         if candidates and args.dry_run:
             print('Update plan deferred until link-only rows are compiled.')
             return 0

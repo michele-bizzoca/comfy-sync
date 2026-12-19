@@ -4,7 +4,7 @@ set -euo pipefail
 
 usage() {
     printf '%s\n' 'Usage: comfy-sync.sh COMMAND [ARGUMENTS...]' \
-        'Commands: setup update record compile start sync-models sync-extensions sync-versions sync-config sync-tokens'
+        'Commands: setup update record compile start models extensions versions config tokens'
 }
 
 if [[ $# -eq 0 ]]; then
@@ -18,7 +18,7 @@ case "${1:-}" in
         usage
         exit 0
         ;;
-    setup|update|record|compile|start|sync-models|sync-extensions|sync-versions|sync-config|sync-tokens)
+    setup|update|record|compile|start|models|extensions|versions|config|tokens)
         command="$1"
         shift
         ;;
@@ -34,7 +34,7 @@ python="$script_dir/../comfy-venv/bin/python"
 export PIP_CACHE_DIR="$script_dir/../comfy-cache/pip"
 
 # Run version operations outside the managed environment they may replace.
-if [[ "$command" == sync-versions || ( "$command" == setup && ! -x "$python" ) ]]; then
+if [[ "$command" == versions || ( "$command" == setup && ! -x "$python" ) ]]; then
     python=python3
 fi
 

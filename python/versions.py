@@ -97,7 +97,7 @@ def main(argv=None):
         # Machine-readable pins for setup, which may run before the managed venv exists.
         print(*versions(path), sep="\n")
     elif args.command == "update":
-        report = PhaseReport("sync-versions update")
+        report = PhaseReport("versions update")
         update_runtime(report, lambda: versions(path))
         return report.finish()
     elif args.command == "verify":

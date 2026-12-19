@@ -25,7 +25,7 @@ def database() -> Path:
 
 def sync(name, *args, **kwargs):
     """Invoke a catalog synchronizer using the managed Python interpreter."""
-    run(PY, SELF / ("sync-" + name + ".py"), *args, **kwargs)
+    run(PY, SELF / f"{name}.py", *args, **kwargs)
 
 
 def prepare_directories() -> None:
@@ -55,7 +55,7 @@ def main() -> int:
     db = report.attempt("Locate database", database)
 
     def read_pins():
-        return capture(sys.executable, SELF / "sync-versions.py", "check", "--database", db / "version-db.env").splitlines()
+        return capture(sys.executable, SELF / "versions.py", "check", "--database", db / "version-db.env").splitlines()
 
     update_runtime(report, read_pins, ("Locate database",))
     report.attempt("Prepare persistent directories", prepare_directories, ("Checkout ComfyUI",))

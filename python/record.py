@@ -39,7 +39,7 @@ def run(*args, **kwargs):
 
 def sync(name, *args, **kwargs):
     """Invoke a catalog synchronizer using the managed Python interpreter."""
-    run(PY, SELF / ("sync-" + name + ".py"), *args, **kwargs)
+    run(PY, SELF / f"{name}.py", *args, **kwargs)
 
 
 def main() -> int:
