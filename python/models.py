@@ -65,7 +65,12 @@ def relative_path(directory, filename):
     return PurePosixPath(*parts)
 
 
-def load_manifest(path, allow_empty=False):
+def in_folder(directory, folder):
+    """Match the first component of a catalog directory."""
+    return folder is None or str(directory or '').strip().split('/', 1)[0] == folder
+
+
+def load_manifest(path, allow_empty=False, folder=None):
     """Validate the first XLSX worksheet and index models by relative path."""
     models = {}
     try:
@@ -87,9 +92,12 @@ def load_manifest(path, allow_empty=False):
         if (len(header) != len(set(header)) or not expected <= set(header)
                 or any(f not in expected and f != 'strength' and not LEGACY_PROMPT_PATTERN.fullmatch(f) for f in header)):
             raise ValueError('XLSX requires: ' + ', '.join(FIELDS) + '; optional: Strength, Prompt 1 through Prompt 4')
+        folder_column = header.index('folder')
         for number, cells in enumerate(rows, start=2):
             values = ['' if cell.value is None else str(cell.value).strip() for cell in cells]
             if not any(values):
+                continue
+            if not in_folder(values[folder_column], folder):
                 continue
             try:
                 if any(cell.data_type in ('f', 'e') for cell in cells):
@@ -130,7 +138,7 @@ def load_manifest(path, allow_empty=False):
     return models
 
 
-def scan(root):
+def scan(root, folder=None):
     """Inventory regular files and directories without following symbolic links."""
     files, dirs = {}, set()
     if not root.exists():
@@ -139,7 +147,12 @@ def scan(root):
         raise ValueError('models root is not a directory')
     def on_error(e):
         raise e
-    for base, names, filenames in os.walk(root, followlinks=False, onerror=on_error):
+    start = root / folder if folder is not None else root
+    if start.is_symlink() or (start.exists() and not start.is_dir()):
+        raise ValueError(f'not a regular model directory: {start}')
+    if not start.exists():
+        return files, dirs
+    for base, names, filenames in os.walk(start, followlinks=False, onerror=on_error):
         for name in names + filenames:
             p = Path(base) / name
             if p.is_symlink():
@@ -509,29 +522,36 @@ def record(args):
     if destination.is_relative_to(root):
         raise ValueError('XLSX must be outside the models directory')
     existing = {}
+    scoped_rows = []
+    folder = getattr(args, 'folder', None)
     if destination.exists():
-        load_manifest(destination, allow_empty=True)
+        load_manifest(destination, allow_empty=True, folder=folder)
         workbook = load_workbook(destination, read_only=True, keep_links=False)
         try:
             rows = workbook.worksheets[0].values
             header = [str(value or '').strip().casefold() for value in next(rows)]
-            for values in rows:
+            for number, values in enumerate(rows, start=2):
                 if not any(value is not None and str(value).strip() for value in values):
                     continue
                 row = dict(zip(header, values))
+                if not in_folder(row['folder'], folder):
+                    continue
+                scoped_rows.append(number)
                 rel = relative_path(str(row['folder'] or '').strip(), str(row['filename']).strip())
                 existing[rel] = row
         finally:
             workbook.close()
     fields = FIELDS + OPTIONAL_FIELDS
-    files, _ = scan(root)
+    files, _ = scan(root, folder)
+    if folder is not None and destination.exists():
+        fields = tuple(header)
     rows = []
     for rel, path in sorted(files.items()):
         # Interrupted transfers are not installed models and must not enter the catalog.
         if rel.name.endswith(('.part', '.part.json', '.part.json.tmp')):
             continue
-        folder = rel.parent.as_posix() if rel.parent != PurePosixPath('.') else ''
-        relative_path(folder, rel.name)
+        directory = rel.parent.as_posix() if rel.parent != PurePosixPath('.') else ''
+        relative_path(directory, rel.name)
         # Existing rows retain metadata (including size and hash); new rows are measured.
         if rel in existing:
             saved = existing[rel]
@@ -540,19 +560,28 @@ def record(args):
                 saved.update(model_row_defaults(saved))
             row = [saved.get(name.casefold()) for name in fields]
         else:
-            row = ['?', '?', folder, rel.name, path.stat().st_size,
-                   sha256(path) if not args.dry_run else None, '?', 'X',
-                   model_row_defaults({'folder': folder}).get('strength')]
+            saved = dict(
+                name='?', version='?', folder=directory, filename=rel.name,
+                size=path.stat().st_size, hash=sha256(path) if not args.dry_run else None,
+                link='?', enable='X', **model_row_defaults({'folder': directory}),
+            )
+            row = [saved.get(name.casefold()) for name in fields]
         rows.append(row)
         print(f'RECORD {rel}')
     for rel in sorted(set(existing) - set(files)):
-        print(f'OMIT {rel}')
+        if in_folder(rel.parent, folder):
+            print(f'OMIT {rel}')
     if args.dry_run:
         return 0
-    workbook = Workbook()
+    preserve = folder is not None and destination.exists()
+    workbook = load_workbook(destination, keep_links=False) if preserve else Workbook()
     try:
-        sheet = workbook.active
-        sheet.append(fields)
+        sheet = workbook.worksheets[0]
+        if preserve:
+            for number in reversed(scoped_rows):
+                sheet.delete_rows(number)
+        else:
+            sheet.append(fields)
         for row in rows:
             sheet.append(row)
             # Preserve literal text even when a filename starts with "=".
@@ -562,7 +591,7 @@ def record(args):
         with tempfile.TemporaryDirectory(prefix='.model-record-', dir=destination.parent) as tmp:
             staged = Path(tmp) / 'catalog.xlsx'
             workbook.save(staged)
-            load_manifest(staged, allow_empty=True)
+            load_manifest(staged, allow_empty=True, folder=folder)
             os.replace(staged, destination)
     finally:
         workbook.close()
@@ -944,10 +973,16 @@ def model_row_defaults(row):
 
 
 def compile_model_catalog(args):
+    folder = getattr(args, 'folder', None)
+
     return compile_catalog(
-        args, FIELDS, compile_model, load_manifest, optional_fields=OPTIONAL_FIELDS,
-        legacy_field_pattern=LEGACY_PROMPT_PATTERN,
+        args, FIELDS, compile_model,
+        lambda path: load_manifest(path, allow_empty=folder is not None, folder=folder),
+        optional_fields=OPTIONAL_FIELDS, legacy_field_pattern=LEGACY_PROMPT_PATTERN,
         fixed_optional_fields=True, row_defaults=model_row_defaults,
+        row_filter=(lambda row: not row.get('folder') or in_folder(row['folder'], folder))
+        if folder else None,
+        prefilled_fields=('folder',) if folder else (),
     )
 
 
@@ -962,9 +997,10 @@ def run(args):
         return 0
     if args.command == 'record':
         return record(args)
+    folder = getattr(args, 'folder', None)
     manifest = args.database.resolve(strict=True)
     if args.command == 'check':
-        catalog = load_manifest(manifest)
+        catalog = load_manifest(manifest, allow_empty=folder is not None, folder=folder)
         enabled = sum(model.enabled for model in catalog.values())
         print(f'CHECK: {manifest}', flush=True)
         print(f'XLSX valid: {len(catalog)} entries, {enabled} enabled, {len(catalog) - enabled} disabled', flush=True)
@@ -979,10 +1015,12 @@ def run(args):
         if candidates and args.dry_run:
             print('Update plan deferred until link-only rows are compiled.')
             return 0
-    catalog = load_manifest(manifest)
+    catalog = load_manifest(manifest, allow_empty=folder is not None, folder=folder)
     # Disabled rows are excluded from the desired mirror but still reserve catalog paths.
     models = {rel: model for rel, model in catalog.items() if model.enabled}
-    files, dirs = scan(root)
+    files, dirs = scan(root, folder)
+    if not catalog and files and args.command in ('update', 'remove'):
+        raise ValueError('empty folder catalog refused as a deletion safeguard')
     if args.command == 'verify' and args.only_models:
         # Non-model entries are outside the comparison, but retain filesystem
         # safety checks for model paths (including non-model parent-file conflicts).
@@ -1087,6 +1125,10 @@ def main(argv=None):
         help='verify checks model files; check validates XLSX; compile completes link-only rows',
     )
     parser.add_argument(
+        'folder', nargs='?', metavar='FOLDER',
+        help='limit the operation to one top-level models folder and its subdirectories',
+    )
+    parser.add_argument(
         '--database', type=Path,
         help='XLSX manifest (default: model-db.xlsx in unique ../comfy-db* directory relative to script)',
     )
@@ -1104,7 +1146,11 @@ def main(argv=None):
                         help='verify only: compare files with supported model extensions only')
     parser.add_argument('--parallel-downloads', type=int, default=8)
     parser.add_argument('--connections-per-download', type=int, default=4)
-    args = parser.parse_args(argv)
+    args = parser.parse_intermixed_args(argv)
+    if args.folder is not None:
+        if not re.fullmatch(r'[A-Za-z0-9_-]+', args.folder):
+            parser.error('FOLDER must be a top-level models directory name')
+        args.folder = args.folder.lower()
     if args.command != 'verify' and (args.skip_sha or args.only_models):
         parser.error('--skip-sha and --only-models are only supported with verify')
     if min(args.parallel_downloads, args.connections_per_download) < 1:

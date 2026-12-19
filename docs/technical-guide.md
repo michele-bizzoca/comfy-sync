@@ -240,6 +240,8 @@ python python/extensions.py {update|add|remove|verify|check|record|compile} [opt
 | --only-models | Model verify only; restrict both the catalog and local file comparison to supported model extensions (case insensitive). |
 | --help | CLI usage |
 
+Every `models` operation accepts an optional top-level ComfyUI model directory after the operation, such as `./comfy-sync.sh models update loras --dry-run` or `./comfy-sync.sh models verify checkpoints`. The selection includes subdirectories. Omit the directory to operate on the full catalog and model tree. A scoped `compile` or `update` also compiles link-only rows whose Folder is blank. If compilation discovers a different folder, the catalog receives the metadata and the model stays outside the scoped filesystem operation.
+
 Model verify accepts `--skip-sha` and `--only-models` independently or together, including with `--dry-run`. Supported model extensions are `.safetensors`, `.ckpt`, `.pt`, `.pth`, `.bin`, `.gguf`, `.onnx`, `.pkl`, `.model`, `.tflite`, `.weights`, `.npz`, and `.sft` (the same list used by model compilation). Other file types are omitted from missing/invalid/extra counts with `--only-models`. Catalog schema validation and filesystem safety checks still apply; `--skip-sha` does not detect same-size corruption.
 
 Explicit paths are interpreted relative to the invoking working directory if not absolute. Automatic paths are relative to the script location. Catalog must be outside the managed directory for filesystem operations. Root, home and current working directory are refused as managed roots. Use the venv interpreter for normal operation.

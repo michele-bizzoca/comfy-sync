@@ -954,6 +954,62 @@ class ModelTests(WorkspaceTestCase):
         finally:
             workbook.close()
 
+    def test_scoped_remove_only_deletes_extras_in_the_requested_folder(self):
+        self.target.write_bytes(self.data)
+        nested_extra = self.target.parent / 'nested/extra.bin'
+        nested_extra.parent.mkdir()
+        nested_extra.write_bytes(b'extra')
+        self.assertEqual(self.call('remove', 'Checkpoints')[0], 0)
+        self.assertFalse(nested_extra.exists())
+        self.assertTrue(self.target.exists())
+        self.assertTrue(self.extra.exists())
+
+    def test_scoped_compile_resolves_rows_with_an_unknown_folder(self):
+        from openpyxl import load_workbook
+
+        url = self.row[6]
+        headers = models.FIELDS + models.OPTIONAL_FIELDS
+        self.write_workbook(self.manifest, headers, [
+            ['Model', '1', 'checkpoints', 'model.bin', self.row[3], self.row[4], url, 'X'],
+            [None, None, None, None, None, None, url + '?unknown'],
+            [None, None, 'loras', None, None, None, url + '?outside'],
+        ])
+        metadata = dict(name='Resolved', version='1', folder='loras',
+                        filename='resolved.bin', size=self.row[3], hash=self.row[4], enable='')
+        with patch.object(models, 'compile_model', return_value=metadata) as compile_model:
+            self.assertEqual(self.call('compile', 'checkpoints', '--dry-run')[0], 0)
+            compile_model.assert_not_called()
+            self.assertEqual(self.call('compile', 'checkpoints')[0], 0)
+        compile_model.assert_called_once_with(url + '?unknown')
+        workbook = load_workbook(self.manifest, read_only=True)
+        try:
+            _, _, resolved, outside = list(workbook.active.values)
+            self.assertEqual(resolved[2:4], ('loras', 'resolved.bin'))
+            self.assertEqual(outside[2:4], ('loras', None))
+        finally:
+            workbook.close()
+
+    def test_scoped_update_compiles_unknown_rows_but_downloads_only_matching_models(self):
+        url = self.row[6]
+        self.write_workbook(self.manifest, models.FIELDS, [
+            [None, None, None, None, None, None, url + '?inside', 'X'],
+            [None, None, None, None, None, None, url + '?outside', 'X'],
+        ])
+        metadata = dict(name='Resolved', version='1', filename='model.bin',
+                        size=self.row[3], hash=self.row[4], enable='')
+        with (
+            patch.object(models, 'compile_model', side_effect=[
+                dict(metadata, folder='checkpoints'), dict(metadata, folder='loras'),
+            ]),
+            patch.object(models, 'download', side_effect=self.fake_download) as download,
+        ):
+            self.assertEqual(self.call('update', 'checkpoints')[0], 0)
+        self.assertEqual(download.call_count, 1)
+        self.assertEqual(self.target.read_bytes(), self.data)
+        self.assertFalse((self.root / 'loras').exists())
+        self.assertTrue(self.extra.exists())
+        self.assertEqual(len(models.load_manifest(self.manifest)), 2)
+
     def test_record_models(self):
         """Preserve known metadata, omit absent files and measure new files."""
         old = self.row.copy()
