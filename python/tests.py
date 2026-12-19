@@ -954,6 +954,26 @@ class ModelTests(WorkspaceTestCase):
         finally:
             workbook.close()
 
+    def test_model_header_after_blank_rows(self):
+        from openpyxl import load_workbook
+
+        workbook = load_workbook(self.manifest)
+        workbook.active.insert_rows(1, amount=2)
+        workbook.active['A2'] = '   '
+        workbook.save(self.manifest)
+        workbook.close()
+
+        self.assertEqual(self.call('check')[0], 0)
+        self.assertEqual(self.call('compile')[0], 0)
+        workbook = load_workbook(self.manifest)
+        try:
+            self.assertIsNone(workbook.active['I1'].value)
+            self.assertEqual(workbook.active['I3'].value, 'Strength')
+        finally:
+            workbook.close()
+        self.target.write_bytes(self.data)
+        self.assertEqual(self.call('record', 'checkpoints')[0], 0)
+
     def test_scoped_remove_only_deletes_extras_in_the_requested_folder(self):
         self.target.write_bytes(self.data)
         nested_extra = self.target.parent / 'nested/extra.bin'
@@ -1125,6 +1145,14 @@ class ExtensionTests(WorkspaceTestCase):
         with patch.object(extensions, 'git', return_value=''), patch.object(extensions, 'install') as install:
             self.assertEqual(self.call('update')[0], 1)
             install.assert_not_called()
+
+    def test_extension_header_after_blank_rows(self):
+        self.write_workbook(self.xlsx, (), [
+            ['   '],
+            extensions.FIELDS,
+            ['Example', 'https://github.com/example/example.git', ''],
+        ])
+        self.assertIn('Example', extensions.load_manifest(self.xlsx))
 
     def test_header_order(self):
         self.write(self.row[::-1], header=('Commit', 'Link', 'Name'))

@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, field
-from catalog_compile import compile_catalog
+from catalog_compile import compile_catalog, read_header
 from pathlib import Path
 from urllib.parse import urlsplit
 from xml.etree.ElementTree import ParseError
@@ -52,14 +52,12 @@ def load_manifest(path):
     result, names = {}, set()
     workbook = load_workbook(path, read_only=True, keep_links=False)
     try:
-        rows = workbook.worksheets[0].iter_rows()
+        rows = enumerate(workbook.worksheets[0].iter_rows(), start=1)
         # Accept reordered, case-insensitive headers but reject additional columns.
-        header = [str(cell.value or '').strip().casefold() for cell in next(rows, ())]
-        while header and not header[-1]:
-            header.pop()
+        _, header = read_header(rows)
         if len(header) != 3 or set(header) != {x.casefold() for x in FIELDS}:
             raise ValueError('XLSX must contain exactly: ' + ', '.join(FIELDS))
-        for number, cells in enumerate(rows, 2):
+        for number, cells in rows:
             values = [str(cell.value if cell.value is not None else '').strip() for cell in cells]
             if not any(values):
                 continue

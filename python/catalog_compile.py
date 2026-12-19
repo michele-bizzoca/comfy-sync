@@ -4,15 +4,25 @@ import tempfile
 from pathlib import Path
 
 
+def read_header(rows):
+    """Consume leading blank rows and return the numbered catalog header."""
+    for number, cells in rows:
+        header = [str(cell.value).strip().casefold() if cell.value is not None else ''
+                  for cell in cells]
+        while header and not header[-1]:
+            header.pop()
+        if header:
+            return number, header
+    raise ValueError('XLSX has no header row')
+
+
 def compile_catalog(args, fields, complete, validate, optional_fields=(), legacy_field_pattern=None, fixed_optional_fields=False, row_defaults=None, row_filter=None, prefilled_fields=()):
     from openpyxl import load_workbook
     destination = args.database.resolve(strict=True)
     workbook = load_workbook(destination, keep_links=False)
     try:
         sheet = workbook.worksheets[0]
-        header = [str(c.value or '').strip().casefold() for c in sheet[1]]
-        while header and not header[-1]:
-            header.pop()
+        header_row, header = read_header(enumerate(sheet.iter_rows(), start=1))
         required = {f.casefold() for f in fields}
         optional = {f.casefold() for f in optional_fields}
         legacy = {name for name in header if legacy_field_pattern is not None
@@ -28,7 +38,7 @@ def compile_catalog(args, fields, complete, validate, optional_fields=(), legacy
                     position = header.index(key) + 1
                     continue
                 sheet.insert_cols(position + 1)
-                sheet.cell(1, position + 1, field)
+                sheet.cell(header_row, position + 1, field)
                 header.insert(position, key)
                 position += 1
                 changed = True
@@ -38,7 +48,7 @@ def compile_catalog(args, fields, complete, validate, optional_fields=(), legacy
                    and args.command == 'compile' and ensure_optional_columns())
         columns = {name: i + 1 for i, name in enumerate(header)}
         count = 0
-        for number in range(2, sheet.max_row + 1):
+        for number in range(header_row + 1, sheet.max_row + 1):
             cells = sheet[number]
             values = [str(c.value if c.value is not None else '').strip() for c in cells]
             if not any(values):

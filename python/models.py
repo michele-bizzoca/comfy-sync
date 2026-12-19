@@ -20,7 +20,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed
 from contextlib import closing
 from email.message import Message
 from urllib.parse import unquote
-from catalog_compile import compile_catalog
+from catalog_compile import compile_catalog, read_header
 from tokens import read_tokens
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -83,17 +83,16 @@ def load_manifest(path, allow_empty=False, folder=None):
         if not workbook.worksheets:
             raise ValueError('XLSX has no worksheets')
         sheet = workbook.worksheets[0]
-        rows = sheet.iter_rows(min_col=1, max_col=max(sheet.max_column or 0, len(FIELDS)))
-        header = [str(cell.value).strip().casefold() if cell.value is not None else ''
-                  for cell in next(rows, ())]
-        while header and not header[-1]:
-            header.pop()
+        rows = enumerate(
+            sheet.iter_rows(min_col=1, max_col=max(sheet.max_column or 0, len(FIELDS))), start=1,
+        )
+        _, header = read_header(rows)
         expected = {field.casefold() for field in FIELDS}
         if (len(header) != len(set(header)) or not expected <= set(header)
                 or any(f not in expected and f != 'strength' and not LEGACY_PROMPT_PATTERN.fullmatch(f) for f in header)):
             raise ValueError('XLSX requires: ' + ', '.join(FIELDS) + '; optional: Strength, Prompt 1 through Prompt 4')
         folder_column = header.index('folder')
-        for number, cells in enumerate(rows, start=2):
+        for number, cells in rows:
             values = ['' if cell.value is None else str(cell.value).strip() for cell in cells]
             if not any(values):
                 continue
@@ -528,9 +527,10 @@ def record(args):
         load_manifest(destination, allow_empty=True, folder=folder)
         workbook = load_workbook(destination, read_only=True, keep_links=False)
         try:
-            rows = workbook.worksheets[0].values
-            header = [str(value or '').strip().casefold() for value in next(rows)]
-            for number, values in enumerate(rows, start=2):
+            rows = enumerate(workbook.worksheets[0].iter_rows(), start=1)
+            _, header = read_header(rows)
+            for number, cells in rows:
+                values = [cell.value for cell in cells]
                 if not any(value is not None and str(value).strip() for value in values):
                     continue
                 row = dict(zip(header, values))
