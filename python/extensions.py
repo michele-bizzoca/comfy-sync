@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Mirror ComfyUI custom_nodes against a XLSX manifest with optional commit pins."""
 import argparse
+from base64 import b64encode
+from contextvars import ContextVar
 import os
 import re
 import shutil
@@ -15,6 +17,7 @@ from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
 FIELDS = ('Name', 'Link', 'Commit')
+GITHUB_TOKEN = ContextVar('github_token', default=None)
 # Built-in ComfyUI entries are excluded from catalog management.
 RESERVED_ENTRIES = frozenset({
     '__pycache__',
@@ -92,6 +95,18 @@ def load_manifest(path):
 def git(path, *args):
     """Run Git without interactive prompts, repository hooks or local file transport."""
     env = dict(os.environ, GIT_TERMINAL_PROMPT='0')
+    token = GITHUB_TOKEN.get()
+    if token and args[0] in ('ls-remote', 'clone', 'fetch'):
+        credentials = b64encode(f'x-access-token:{token}'.encode()).decode('ascii')
+        config = (
+            ('http.https://github.com/.extraHeader', f'Authorization: Basic {credentials}'),
+            ('http.https://github.com/.followRedirects', 'false'),
+        )
+        count = int(env.get('GIT_CONFIG_COUNT', '0'))
+        for index, (key, value) in enumerate(config, count):
+            env[f'GIT_CONFIG_KEY_{index}'] = key
+            env[f'GIT_CONFIG_VALUE_{index}'] = value
+        env['GIT_CONFIG_COUNT'] = str(count + len(config))
     nul = '-z' in args
     completed = subprocess.run(
         ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.file.allow=never',
@@ -525,11 +540,16 @@ def main(argv=None):
         help='Python executable for extension requirements (default: ../comfy-venv/bin/python relative to script)',
     )
     parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument(
+        '--token', metavar='TOKEN',
+        help='GitHub HTTPS token (prefer the GITHUB_TOKEN environment variable)',
+    )
 
     args = parser.parse_args(argv)
     # A dry-run catalog check deliberately performs no validation or filesystem access.
     if args.command == 'check' and args.dry_run:
         return 0
+    auth = GITHUB_TOKEN.set(args.token or os.environ.get("GITHUB_TOKEN"))
     try:
         return run(resolve_defaults(args))
     except (
@@ -538,6 +558,8 @@ def main(argv=None):
     ) as error:
         print(f'Error: {error}', file=sys.stderr)
         return 1
+    finally:
+        GITHUB_TOKEN.reset(auth)
 
 
 if __name__ == '__main__':
