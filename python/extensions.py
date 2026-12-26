@@ -205,8 +205,8 @@ def install(ext, root):
     target = root / ext.name
     with tempfile.TemporaryDirectory(prefix='.ext-sync-', dir=root) as tmp:
         stage = Path(tmp) / 'repo'
-        git(Path(tmp), 'clone', '--no-checkout', '--', ext.url, str(stage))
-        git(stage, 'fetch', '--no-tags', 'origin', ext.commit)
+        git(Path(tmp), 'clone', '--depth', '1', '--no-checkout', '--', ext.url, str(stage))
+        git(stage, 'fetch', '--depth', '1', '--no-tags', 'origin', ext.commit)
         git(stage, 'checkout', '--detach', ext.commit)
         if git(stage, 'rev-parse', 'HEAD') != ext.commit:
             raise ValueError('checkout commit mismatch')
