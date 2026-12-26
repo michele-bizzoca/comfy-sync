@@ -1390,9 +1390,14 @@ class ExtensionTests(WorkspaceTestCase):
         explicit = self.base / 'other-venv' / 'bin' / 'python'
         default = Path(extensions.__file__).resolve().parent.parent.parent / 'comfy-venv' / 'bin' / 'python'
         for options, expected in (([], default), (['--python', str(explicit)], explicit)):
-            with self.subTest(options=options), patch.object(extensions, 'problem', return_value='missing'), patch.object(extensions, 'clean'), patch.object(extensions, 'install'), patch.object(extensions.subprocess, 'run') as run:
+            with self.subTest(options=options), patch.object(extensions, 'problem', return_value='missing'), patch.object(extensions, 'clean'), patch.object(extensions, 'install'), patch.object(extensions, 'run_bounded', return_value=subprocess.CompletedProcess([], 0)) as run:
                 self.assertEqual(self.call('add', *options)[0], 0)
-                run.assert_called_once_with([str(expected), '-m', 'pip', 'install', '-r', str(requirements)], cwd=target, check=True)
+                run.assert_called_once()
+                self.assertEqual(run.call_args.args[0], [
+                    str(expected), '-m', 'pip', '--no-input', 'install', '-r', str(requirements)
+                ])
+                self.assertEqual(run.call_args.kwargs['cwd'], target)
+                self.assertEqual(run.call_args.kwargs['timeout'], 900)
 
     def test_missing_python_fails_requirements(self):
         target = self.root / 'Example'
