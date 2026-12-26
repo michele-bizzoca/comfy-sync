@@ -6,6 +6,7 @@ from contextvars import ContextVar
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -92,6 +93,25 @@ def load_manifest(path):
         raise ValueError('empty manifest refused as a deletion safeguard')
     return result
 
+def run_bounded(command, *, operation, timeout, capture=False, **kwargs):
+    """Stop the command and its subprocesses on timeout or interruption."""
+    pipe = subprocess.PIPE if capture else None
+    with subprocess.Popen(command, start_new_session=True, stdin=subprocess.DEVNULL,
+                          stdout=pipe, stderr=pipe, **kwargs) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException as error:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            if isinstance(error, subprocess.TimeoutExpired):
+                raise RuntimeError(f'{operation} timed out after {timeout}s') from None
+            raise
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
 def git(path, *args):
     """Run Git without interactive prompts, repository hooks or local file transport."""
     env = dict(os.environ, GIT_TERMINAL_PROMPT='0')
@@ -108,21 +128,35 @@ def git(path, *args):
             env[f'GIT_CONFIG_VALUE_{index}'] = value
         env['GIT_CONFIG_COUNT'] = str(count + len(config))
     nul = '-z' in args
-    completed = subprocess.run(
+    action = args[0]
+    operation = f'git {action} in {path.name}'
+    completed = run_bounded(
         ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.file.allow=never',
          '-C', str(path), *args],
-        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=not nul,
+        operation=operation, timeout=300 if action in ('clone', 'fetch') else 60,
+        capture=True, env=env, text=not nul,
     )
     if completed.returncode:
-        raise RuntimeError(
-            f'git {args[0]} failed for {path.name} (exit {completed.returncode})'
-        )
+        # Classify common errors without displaying remote output or credentials.
+        stderr = os.fsdecode(completed.stderr).lower()
+        reason = ''
+        if any(message in stderr for message in (
+            'authentication failed', 'could not read username', 'repository not found',
+            'returned error: 401', 'returned error: 403',
+        )):
+            reason = ': check repository access and credentials'
+        elif any(message in stderr for message in (
+            'could not resolve', 'failed to connect', 'certificate problem',
+        )):
+            reason = ': check network, DNS or TLS'
+        raise RuntimeError(f'{operation} failed (exit {completed.returncode}){reason}')
     return os.fsdecode(completed.stdout) if nul else completed.stdout.strip()
 
 def resolve_commit(ext, root):
     """Resolve an unpinned extension to the remote default branch HEAD."""
     if ext.commit:
         return ext
+    print(f'RESOLVE {ext.name} (git ls-remote)', flush=True)
     output = git(root, 'ls-remote', '--exit-code', '--', ext.url, 'HEAD')
     match = re.fullmatch(r'([0-9a-fA-F]{40})\s+HEAD', output)
     if not match:
@@ -205,8 +239,11 @@ def install(ext, root):
     target = root / ext.name
     with tempfile.TemporaryDirectory(prefix='.ext-sync-', dir=root) as tmp:
         stage = Path(tmp) / 'repo'
+        print(f'CLONE {ext.name}', flush=True)
         git(Path(tmp), 'clone', '--depth', '1', '--no-checkout', '--', ext.url, str(stage))
+        print(f'FETCH {ext.name} {ext.commit[:12]}', flush=True)
         git(stage, 'fetch', '--depth', '1', '--no-tags', 'origin', ext.commit)
+        print(f'CHECKOUT {ext.name} {ext.commit[:12]}', flush=True)
         git(stage, 'checkout', '--detach', ext.commit)
         if git(stage, 'rev-parse', 'HEAD') != ext.commit:
             raise ValueError('checkout commit mismatch')
@@ -231,9 +268,18 @@ def install_requirements(ext, root, python):
     requirements = root / ext.name / 'requirements.txt'
     if requirements.is_file():
         print(f'REQUIREMENTS {ext.name}', flush=True)
-        subprocess.run([str(python), '-m', 'pip', 'install', '-r', str(requirements)],
-                       cwd=requirements.parent, check=True,
-                       env=dict(os.environ, PIP_CACHE_DIR=str(Path(__file__).resolve().parents[2] / "comfy-cache/pip")))
+        env = dict(os.environ, PIP_CACHE_DIR=str(
+            Path(__file__).resolve().parents[2] / 'comfy-cache/pip'
+        ))
+        env.pop('GITHUB_TOKEN', None)
+        completed = run_bounded(
+            [str(python), '-m', 'pip', '--no-input', 'install', '-r', str(requirements)],
+            operation=f'pip install for {ext.name}', timeout=900,
+            cwd=requirements.parent, env=env,
+        )
+        if completed.returncode:
+            raise RuntimeError(f'pip install for {ext.name} failed (exit {completed.returncode})')
+
 
 def record(args):
     """Capture standalone repositories into a staged XLSX catalog."""
