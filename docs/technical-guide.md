@@ -203,7 +203,7 @@ OTHER_VARIABLE=example
 | TOKEN_CA | civitai.com, www.civitai.com, civitai.red and www.civitai.red |
 | TOKEN_HF | huggingface.co and www.huggingface.co |
 
-For each supported host, model downloads prefer a nonempty process environment variable, then the corresponding value in token-db.env. If neither supplies a nonempty token, the request is unauthenticated. Tokens are sent as HTTP Authorization: Bearer headers and stripped on cross-origin redirects. Other hosts receive no token.
+For each supported host, `models add`, `models update` and `models compile` prefer an explicit `--token TOKEN`, then a nonempty process environment variable, then the corresponding value in token-db.env. Raw tokens starting with `hf_` select Hugging Face; other raw tokens select Civitai. Use `--token hf:TOKEN` or `--token ca:TOKEN` to select explicitly, and repeat `--token` to authenticate both providers. Prefer environment variables for real secrets to avoid placing them in shell history or the process command line. If neither supplies a nonempty token, the request is unauthenticated. Tokens are sent as HTTP Authorization: Bearer headers and stripped on cross-origin redirects. Other hosts receive no token.
 
 The model parser accepts arbitrary valid environment variable names, blank lines, full-line comments, KEY=VALUE assignments, optional export prefixes and matching outer quotes. Duplicate assignments use the last value. Values are read literally after trimming surrounding whitespace and removing matching outer quotes; shell expansion and command execution are not performed. Other variables are accepted but not used for model authentication. Start sources this file as shell code and exports its variables; keep it trusted and use simple shell-compatible assignments. Version files are also sourced through Bash. Keep actual secrets out of version control and catalog URLs. Record leaves tokens untouched.
 
@@ -234,6 +234,7 @@ python python/extensions.py {update|add|remove|verify|check|record|compile} [opt
 | --directory PATH | sibling comfy-models or comfy-extensions |
 | --dry-run | No writes, downloads, installs or deletions. Model verify skips hashes; extension verify still inspects Git. Check with dry-run is a no-op. |
 | --python PATH | Extensions only; sibling comfy-venv/bin/python for requirements installation. |
+| --token TOKEN | Models (add, update, compile): provider-specific credential override; repeat for both providers. Extensions: GitHub HTTPS token. |
 | --parallel-downloads N | Models only; default 8 concurrent model downloads. |
 | --connections-per-download N | Models only; default 4 connections per model. |
 | --skip-sha | Model verify only; compare presence, size and extras without hashing local files. |
