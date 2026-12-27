@@ -18,6 +18,7 @@ import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from contextlib import closing
+from contextvars import ContextVar, copy_context
 from email.message import Message
 from urllib.parse import unquote
 from catalog_compile import compile_catalog, read_header
@@ -27,6 +28,8 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import urljoin, urlsplit
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile, ZipFile, is_zipfile
+
+CLI_TOKENS = ContextVar('model_cli_tokens', default={})
 
 FIELDS = ('Name', 'Version', 'Folder', 'Filename', 'Size', 'Hash', 'Link', 'Enable')
 LEGACY_PROMPT_PATTERN = re.compile(r'prompt [1-9][0-9]*|my prompt(?: [1-9][0-9]*)?')
@@ -205,12 +208,29 @@ def load_token_file(script_dir):
     return read_tokens(path)
 
 
+def parse_cli_tokens(values):
+    """Scope explicit credentials to a provider; never echo token values."""
+    result = {}
+    for value in values:
+        if value.startswith('hf:'):
+            key, value = 'TOKEN_HF', value[3:]
+        elif value.startswith('ca:'):
+            key, value = 'TOKEN_CA', value[3:]
+        else:
+            key = 'TOKEN_HF' if value.startswith('hf_') else 'TOKEN_CA'
+        if not value or any(char.isspace() for char in value):
+            raise ValueError('invalid --token value')
+        result[key] = value
+    return result
+
+
 def auth_token(url):
-    """Resolve a host-specific token, preferring the process environment."""
+    """Resolve a provider-specific token: CLI, environment, then token file."""
     key = token_key(url)
     if key is None:
         return None
-    return os.environ.get(key) or load_token_file(Path(__file__).resolve().parent.parent).get(key) or None
+    return (CLI_TOKENS.get().get(key) or os.environ.get(key)
+            or load_token_file(Path(__file__).resolve().parent.parent).get(key) or None)
 
 
 class DownloadError(RuntimeError):
@@ -617,7 +637,7 @@ def preflight_downloads(downloads):
             raise RuntimeError('downloads require httpx; install it in the venv') from None
     # Validate fallback credentials before changing files. Never print token values.
     for key in {token_key(model.url) for model, _ in downloads} - {None}:
-        if not os.environ.get(key):
+        if not (CLI_TOKENS.get().get(key) or os.environ.get(key)):
             load_token_file(Path(__file__).resolve().parent.parent)
             break
 
@@ -801,7 +821,8 @@ def run_downloads(args, root, plan):
 
     failures = 0
     with ThreadPoolExecutor(max_workers=args.parallel_downloads) as pool:
-        futures = {pool.submit(download, model, root, args.connections_per_download, progress): model
+        futures = {pool.submit(copy_context().run, download, model, root,
+                               args.connections_per_download, progress): model
                    for model, _ in downloads}
         for future in as_completed(futures):
             model = futures[future]
@@ -1115,7 +1136,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__,
         epilog=(
-            'Credentials: TOKEN_CA and TOKEN_HF in the environment, or '
+            'Credentials: --token for a provider, then TOKEN_CA and TOKEN_HF in the environment, or '
             'token-db.env in a unique ../comfy-db* directory relative to the script.'
         ),
     )
@@ -1144,6 +1165,11 @@ def main(argv=None):
                         help='verify only: check presence and size without computing SHA-256')
     parser.add_argument('--only-models', action='store_true',
                         help='verify only: compare files with supported model extensions only')
+    parser.add_argument(
+        '--token', metavar='TOKEN', action='append', default=[],
+        help='override authentication for Civitai or Hugging Face (hf_ prefix; '
+             'optional ca: or hf: prefix to select provider; repeat for both)',
+    )
     parser.add_argument('--parallel-downloads', type=int, default=8)
     parser.add_argument('--connections-per-download', type=int, default=4)
     args = parser.parse_intermixed_args(argv)
@@ -1157,11 +1183,20 @@ def main(argv=None):
         parser.error('download concurrency must be positive')
     if args.command == 'check' and args.dry_run:
         return 0
+    if args.token and args.command not in ('add', 'update', 'compile'):
+        parser.error('--token is only supported with add, update and compile')
+    try:
+        explicit_tokens = parse_cli_tokens(args.token)
+    except ValueError as e:
+        parser.error(str(e))
+    auth = CLI_TOKENS.set(explicit_tokens)
     try:
         return run(resolve_defaults(args))
     except (OSError, ValueError, BadZipFile, ParseError, RuntimeError) as e:
         print(f'Error: {e}', file=sys.stderr)
         return 1
+    finally:
+        CLI_TOKENS.reset(auth)
 
 if __name__ == '__main__':
     sys.exit(main())
