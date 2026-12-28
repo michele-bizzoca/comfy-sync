@@ -4,12 +4,15 @@ import argparse
 from base64 import b64encode
 from contextvars import ContextVar
 import os
+import queue
 import re
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from dataclasses import dataclass, field
 from catalog_compile import compile_catalog, read_header
 from pathlib import Path
@@ -19,6 +22,7 @@ from zipfile import BadZipFile
 
 FIELDS = ('Name', 'Link', 'Commit')
 GITHUB_TOKEN = ContextVar('github_token', default=None)
+GIT_IDLE_TIMEOUT = 15
 # Built-in ComfyUI entries are excluded from catalog management.
 RESERVED_ENTRIES = frozenset({
     '__pycache__',
@@ -93,18 +97,80 @@ def load_manifest(path):
         raise ValueError('empty manifest refused as a deletion safeguard')
     return result
 
-def run_bounded(command, *, operation, timeout, capture=False, **kwargs):
+def communicate_with_idle_timeout(process, operation, timeout, idle_timeout):
+    """Drain both pipes concurrently and reset the idle clock on any output."""
+    events = queue.Queue()
+    streams = (process.stdout, process.stderr)
+    chunks = [bytearray(), bytearray()]
+
+    def read_pipe(index, stream):
+        try:
+            raw = getattr(stream, 'buffer', stream)
+            while data := raw.read1(65536):
+                events.put((index, data))
+        except OSError as error:
+            events.put((index, error))
+        finally:
+            events.put((index, None))
+
+    for index, stream in enumerate(streams):
+        threading.Thread(target=read_pipe, args=(index, stream), daemon=True).start()
+    started = last_activity = time.monotonic()
+
+    def remaining():
+        now = time.monotonic()
+        if now - started >= timeout:
+            raise subprocess.TimeoutExpired(process.args, timeout)
+        if now - last_activity >= idle_timeout:
+            raise RuntimeError(f'{operation} stalled: no output for {idle_timeout:g}s')
+        return min(timeout - (now - started), idle_timeout - (now - last_activity))
+
+    closed = 0
+    while closed < len(streams):
+        try:
+            index, data = events.get(timeout=remaining())
+        except queue.Empty:
+            continue
+        if data is None:
+            closed += 1
+        elif isinstance(data, OSError):
+            raise data
+        else:
+            chunks[index].extend(data)
+            last_activity = time.monotonic()
+    try:
+        process.wait(timeout=remaining())
+    except subprocess.TimeoutExpired:
+        remaining()  # report the actual deadline (idle versus total)
+        raise
+    outputs = []
+    for stream, data in zip(streams, chunks):
+        encoding = getattr(stream, 'encoding', None)
+        value = bytes(data)
+        if encoding:
+            value = value.decode(encoding, errors=stream.errors)
+            value = value.replace('\r\n', '\n').replace('\r', '\n')
+        outputs.append(value)
+    return tuple(outputs)
+
+
+def run_bounded(command, *, operation, timeout, capture=False, idle_timeout=None, **kwargs):
     """Stop the command and its subprocesses on timeout or interruption."""
     pipe = subprocess.PIPE if capture else None
     with subprocess.Popen(command, start_new_session=True, stdin=subprocess.DEVNULL,
                           stdout=pipe, stderr=pipe, **kwargs) as process:
         try:
-            stdout, stderr = process.communicate(timeout=timeout)
+            if idle_timeout is None:
+                stdout, stderr = process.communicate(timeout=timeout)
+            else:
+                stdout, stderr = communicate_with_idle_timeout(process, operation, timeout, idle_timeout)
         except BaseException as error:
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+            except (AttributeError, OSError):
+                process.kill()
             process.wait()
             if isinstance(error, subprocess.TimeoutExpired):
                 raise RuntimeError(f'{operation} timed out after {timeout}s') from None
@@ -130,11 +196,16 @@ def git(path, *args):
     nul = '-z' in args
     action = args[0]
     operation = f'git {action} in {path.name}'
+    network = action in ('ls-remote', 'clone', 'fetch')
+    # Force progress on captured pipes so a slow but active transfer can continue.
+    if action in ('clone', 'fetch'):
+        args = (action, '--progress', *args[1:])
     completed = run_bounded(
         ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.file.allow=never',
          '-C', str(path), *args],
         operation=operation, timeout=300 if action in ('clone', 'fetch') else 60,
         capture=True, env=env, text=not nul,
+        idle_timeout=GIT_IDLE_TIMEOUT if network else None,
     )
     if completed.returncode:
         # Classify common errors without displaying remote output or credentials.
@@ -389,7 +460,7 @@ def make_plan(root, catalog, command):
                 extension = resolve_commit(extension, root)
                 reason = problem(extension, root / extension.name)
         except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
-            if command != 'update':
+            if command not in ('update', 'add'):
                 raise
             errors.append(f'{extension.name}: {error}')
             continue
@@ -568,7 +639,7 @@ def run(args):
     for error in plan.errors:
         print(f'Error: {error}', file=sys.stderr, flush=True)
     if not args.dry_run:
-        return apply_plan(plan, root, args.python, best_effort=args.command == 'update')
+        return apply_plan(plan, root, args.python, best_effort=args.command in ('update', 'add'))
     return int(bool(plan.errors))
 
 
