@@ -526,11 +526,11 @@ def run(args):
     if args.command == 'record':
         return record(args)
 
-    if args.command == 'update':
-        candidates = compile_catalog(args, FIELDS, compile_extension, load_manifest)
-        if candidates and args.dry_run:
-            print('Update plan deferred until link-only rows are compiled.')
-            return 0
+    # Every command consuming the catalog must see completed link-only rows.
+    candidates = compile_catalog(args, FIELDS, compile_extension, load_manifest)
+    if candidates and args.dry_run:
+        print(f'{args.command.capitalize()} plan deferred until link-only rows are compiled.')
+        return 0
     catalog = load_manifest(args.database.resolve(strict=True))
     if args.command == 'check':
         print(f'XLSX valid: {len(catalog)} extensions')
