@@ -176,15 +176,38 @@ def ignored_paths(path):
     ]
 
 
+def is_python_cache(name):
+    """Recognize untracked files inside Python bytecode cache directories."""
+    return '__pycache__' in Path(name).parts[:-1]
+
+
+def local_changes(path):
+    """Keep tracked changes and untracked files outside Python caches."""
+    records = iter(git(path, 'status', '--porcelain', '-z',
+                       '--untracked-files=all').split('\0'))
+    changes = []
+    for record in records:
+        if not record:
+            continue
+        status = record[:2]
+        if status == '??' and is_python_cache(record[3:]):
+            continue
+        if 'R' in status or 'C' in status:
+            # Porcelain -z emits the old name as a separate field.
+            record += ' <- ' + next(records, '')
+        changes.append(record)
+    return changes
+
+
 def clean(path, *, allow_ignored=False):
     """Reject real local changes; removal additionally protects ignored data."""
     if not repository(path):
         raise ValueError(f'not a standalone Git repository: {path.name}')
-    changes = git(path, 'status', '--porcelain', '--untracked-files=all')
+    changes = local_changes(path)
     if changes:
         raise ValueError(f'local changes in {path.name}; refusing replacement/removal: '
-                         + '; '.join(changes.splitlines()[:5]))
-    if not allow_ignored and ignored_paths(path):
+                         + '; '.join(changes[:5]))
+    if not allow_ignored and any(not is_python_cache(name) for name in ignored_paths(path)):
         raise ValueError(f'ignored local files in {path.name}; refusing removal to preserve data')
 
 
@@ -230,7 +253,7 @@ def problem(ext, path):
     if git(path, 'rev-parse', 'HEAD') != ext.commit:
         return 'commit mismatch'
     # Ignored files do not count as local modifications.
-    if git(path, 'status', '--porcelain', '--untracked-files=all'):
+    if local_changes(path):
         return 'local changes'
     return None
 
